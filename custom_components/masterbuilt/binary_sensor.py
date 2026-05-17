@@ -119,7 +119,11 @@ class MasterbuiltBinarySensor(BinarySensorEntity):
                 isinstance(v, dict) and v.get("heating", False)
                 for v in heat.values()
             )
+            self._attr_available = True
         elif self._key in state:
             self._attr_is_on = bool(state[self._key])
+            self._attr_available = True
         else:
+            # Field not reported by this grill model
             self._attr_is_on = None
+            self._attr_available = False
