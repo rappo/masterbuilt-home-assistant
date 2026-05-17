@@ -105,7 +105,7 @@ class MasterbuiltCoordinator:
         """Subscribe to shadow topics for a device."""
         topics = [
             f"$aws/things/{thing_name}/shadow/get/accepted",
-            f"$aws/things/{thing_name}/shadow/update/accepted",
+            f"$aws/things/{thing_name}/shadow/update/documents",
         ]
 
         for topic in topics:
@@ -136,9 +136,16 @@ class MasterbuiltCoordinator:
             parts = topic.split("/")
             thing_name = parts[2]
 
-            # Extract reported state
-            state = data.get("state", data)
-            reported = state.get("reported", state)
+            # Handle different topic payload formats:
+            # get/accepted: {"state": {"reported": {...}}}
+            # update/documents: {"current": {"state": {"reported": {...}}}}
+            if "current" in data:
+                # update/documents format
+                reported = data["current"].get("state", {}).get("reported", {})
+            else:
+                # get/accepted format
+                state = data.get("state", data)
+                reported = state.get("reported", state)
 
             if not isinstance(reported, dict) or "code" in reported:
                 return
