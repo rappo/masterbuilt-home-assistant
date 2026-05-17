@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import base64
 import hashlib
-import hmac
 import json
 import logging
 import uuid
@@ -121,12 +120,14 @@ class MasterbuiltAPI:
             return []
 
     def _cognito_service_auth(self) -> str | None:
-        """Authenticate the IoT service account via Cognito USER_PASSWORD_AUTH.
+        """Authenticate the IoT service account via Cognito USER_SRP_AUTH.
 
         Returns the id_token or None on failure.
-        Uses direct boto3 instead of pycognito to avoid native C dependencies.
+        Uses pure-Python SRP implementation to avoid native C dependencies.
         """
         try:
+            from .cognito_srp import CognitoSRPAuth
+
             client = boto3.client(
                 "cognito-idp",
                 region_name=COGNITO_REGION,
@@ -135,20 +136,17 @@ class MasterbuiltAPI:
                 aws_secret_access_key="",
             )
 
-            secret_hash = _compute_secret_hash(
-                IOT_SERVICE_USERNAME, COGNITO_APP_CLIENT_ID, COGNITO_APP_CLIENT_SECRET
+            srp = CognitoSRPAuth(
+                username=IOT_SERVICE_USERNAME,
+                password=IOT_SERVICE_PASSWORD,
+                pool_id=COGNITO_USER_POOL_ID,
+                client_id=COGNITO_APP_CLIENT_ID,
+                client_secret=COGNITO_APP_CLIENT_SECRET,
+                region=COGNITO_REGION,
             )
 
-            resp = client.initiate_auth(
-                ClientId=COGNITO_APP_CLIENT_ID,
-                AuthFlow="USER_PASSWORD_AUTH",
-                AuthParameters={
-                    "USERNAME": IOT_SERVICE_USERNAME,
-                    "PASSWORD": IOT_SERVICE_PASSWORD,
-                    "SECRET_HASH": secret_hash,
-                },
-            )
-            id_token = resp["AuthenticationResult"]["IdToken"]
+            result = srp.authenticate(client)
+            id_token = result["IdToken"]
             _LOGGER.info("Cognito service account auth successful")
             return id_token
 
