@@ -1,0 +1,5 @@
+boto3>=1.35
+pycognito>=2024.12
+PyJWT>=2.9
+requests>=2.32
+awsiotsdk>=1.22

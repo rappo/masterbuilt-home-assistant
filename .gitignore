@@ -1,0 +1,27 @@
+# Python
+venv/
+__pycache__/
+*.pyc
+*.pyo
+*.egg-info/
+dist/
+build/
+
+# IoT certificates (sensitive)
+certs/
+
+# APK files (large)
+*.apk
+apk_extracted/
+
+# Logs
+*.log
+mqtt_trace.log
+
+# IDE
+.vscode/
+.idea/
+
+# OS
+.DS_Store
+Thumbs.db
