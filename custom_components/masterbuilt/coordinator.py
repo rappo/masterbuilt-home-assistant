@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import logging
+import threading
 import time
 from pathlib import Path
 from typing import Any, Callable
@@ -21,6 +22,11 @@ _LOGGER = logging.getLogger(__name__)
 
 SIGNAL_DEVICE_UPDATE = f"{DOMAIN}_device_update"
 
+# Reconnection settings
+_RECONNECT_MIN_DELAY = 5      # seconds
+_RECONNECT_MAX_DELAY = 300    # 5 minutes
+_RECONNECT_MAX_ATTEMPTS = 0   # 0 = infinite
+
 
 class MasterbuiltCoordinator:
     """Manages MQTT connection and device shadow state for all grills."""
@@ -37,6 +43,8 @@ class MasterbuiltCoordinator:
         self._devices = {d["thing_name"]: d for d in devices}
         self._connection: mqtt.Connection | None = None
         self._connected = False
+        self._shutting_down = False
+        self._reconnect_thread: threading.Thread | None = None
 
         # Shadow state per device: {thing_name: {reported state dict}}
         self.device_state: dict[str, dict[str, Any]] = {
@@ -62,8 +70,8 @@ class MasterbuiltCoordinator:
             _LOGGER.error("MQTT connect failed: %s", err)
             return False
 
-    def _connect(self) -> bool:
-        """Connect to MQTT (runs in executor)."""
+    def _build_connection(self) -> mqtt.Connection:
+        """Build the MQTT connection object."""
         cert_dir = Path(self._cert_info["cert_path"]).parent
         ca_file = cert_dir / "AmazonRootCA1.pem"
         if not ca_file.exists():
@@ -75,7 +83,7 @@ class MasterbuiltCoordinator:
 
         device_id = self._cert_info["device_id"]
 
-        self._connection = mqtt_connection_builder.mtls_from_path(
+        return mqtt_connection_builder.mtls_from_path(
             endpoint=IOT_ENDPOINT,
             cert_filepath=self._cert_info["cert_path"],
             pri_key_filepath=self._cert_info["key_path"],
@@ -85,8 +93,17 @@ class MasterbuiltCoordinator:
             keep_alive_secs=30,
         )
 
+    def _connect(self) -> bool:
+        """Connect to MQTT (runs in executor)."""
+        self._connection = self._build_connection()
+
+        # Set up lifecycle callbacks
+        self._connection.on_connection_interrupted = self._on_connection_interrupted
+        self._connection.on_connection_resumed = self._on_connection_resumed
+
         self._connection.connect().result(timeout=15)
         self._connected = True
+        device_id = self._cert_info["device_id"]
         _LOGGER.info("MQTT connected as %s", device_id)
 
         time.sleep(1)
@@ -100,6 +117,30 @@ class MasterbuiltCoordinator:
             self._request_shadow(thing_name)
 
         return True
+
+    def _on_connection_interrupted(self, connection, error, **kwargs) -> None:
+        """Handle MQTT connection loss."""
+        self._connected = False
+        if self._shutting_down:
+            return
+        _LOGGER.warning("MQTT connection interrupted: %s. Will reconnect...", error)
+        # awsiotsdk handles reconnection automatically via the SDK's
+        # built-in reconnect logic. We just need to re-subscribe on resume.
+
+    def _on_connection_resumed(self, connection, return_code, session_present, **kwargs) -> None:
+        """Handle MQTT connection restored."""
+        self._connected = True
+        _LOGGER.info("MQTT connection resumed (session_present=%s)", session_present)
+
+        if not session_present:
+            # Clean session — need to re-subscribe to all topics
+            _LOGGER.info("Re-subscribing to shadow topics after reconnect...")
+            for thing_name in self._devices:
+                try:
+                    self._subscribe_device(thing_name)
+                    self._request_shadow(thing_name)
+                except Exception as err:
+                    _LOGGER.error("Re-subscribe failed for %s: %s", thing_name[:16], err)
 
     def _subscribe_device(self, thing_name: str) -> None:
         """Subscribe to shadow topics for a device."""
@@ -187,6 +228,7 @@ class MasterbuiltCoordinator:
 
     async def async_disconnect(self) -> None:
         """Disconnect from MQTT."""
+        self._shutting_down = True
         if self._connection and self._connected:
             try:
                 await self.hass.async_add_executor_job(

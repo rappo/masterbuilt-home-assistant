@@ -6,6 +6,7 @@ import base64
 import hashlib
 import json
 import logging
+import time
 import uuid
 from pathlib import Path
 from typing import Any
@@ -30,6 +31,9 @@ from .const import (
 
 _LOGGER = logging.getLogger(__name__)
 
+# Device cache TTL — how long to trust cached device list before re-fetching
+_DEVICE_CACHE_TTL = 86400  # 24 hours
+
 
 def mac_to_thing_name(mac: str) -> str:
     """Convert MAC address to IoT thingName.
@@ -38,17 +42,6 @@ def mac_to_thing_name(mac: str) -> str:
     """
     intermediate = mac[4:].lower() + THING_NAME_SUFFIX
     return hashlib.md5(intermediate.encode()).hexdigest()
-
-
-def _compute_secret_hash(username: str, client_id: str, client_secret: str) -> str:
-    """Compute Cognito SECRET_HASH for SRP auth."""
-    message = username + client_id
-    dig = hmac.new(
-        client_secret.encode("utf-8"),
-        message.encode("utf-8"),
-        hashlib.sha256,
-    ).digest()
-    return base64.b64encode(dig).decode("utf-8")
 
 
 class MasterbuiltAPI:
@@ -94,9 +87,34 @@ class MasterbuiltAPI:
             _LOGGER.error("Authentication failed: %s", err)
             return False
 
-    def get_devices(self) -> list[dict]:
-        """Fetch paired devices from CAS API."""
+    def get_devices(self, use_cache: bool = True) -> list[dict]:
+        """Fetch paired devices from CAS API with local caching.
+
+        On HA restart, uses cached device list if available and fresh.
+        Falls back to CAS API if cache is stale or missing.
+        If CAS is down but cache exists, uses stale cache as fallback.
+        """
+        # Try cache first
+        if use_cache:
+            cached = self._load_device_cache()
+            if cached is not None:
+                self._devices = cached
+                _LOGGER.info(
+                    "Using cached device list (%d device(s))", len(self._devices)
+                )
+                return self._devices
+
+        # Fetch from CAS API
         if not self._cas_token:
+            # If no token but we have a stale cache, use it
+            stale = self._load_device_cache(ignore_ttl=True)
+            if stale is not None:
+                self._devices = stale
+                _LOGGER.warning(
+                    "CAS unavailable, using stale cache (%d device(s))",
+                    len(self._devices),
+                )
+                return self._devices
             return []
 
         try:
@@ -107,17 +125,81 @@ class MasterbuiltAPI:
             )
             if resp.status_code != 200:
                 _LOGGER.error("Device fetch failed: %s", resp.status_code)
+                # Fall back to stale cache
+                stale = self._load_device_cache(ignore_ttl=True)
+                if stale is not None:
+                    self._devices = stale
+                    _LOGGER.warning("Using stale cache after CAS error")
+                    return self._devices
                 return []
 
             self._devices = resp.json()
             for d in self._devices:
                 d["thing_name"] = mac_to_thing_name(d["macAddress"])
-            _LOGGER.info("Found %d device(s)", len(self._devices))
+            _LOGGER.info("Found %d device(s) from CAS", len(self._devices))
+
+            # Save to cache
+            self._save_device_cache(self._devices)
+
             return self._devices
 
         except Exception as err:
             _LOGGER.error("Device fetch error: %s", err)
+            # Fall back to stale cache
+            stale = self._load_device_cache(ignore_ttl=True)
+            if stale is not None:
+                self._devices = stale
+                _LOGGER.warning("Using stale cache after fetch error")
+                return self._devices
             return []
+
+    def _load_device_cache(self, ignore_ttl: bool = False) -> list[dict] | None:
+        """Load cached device list from storage."""
+        if not self._storage_dir:
+            return None
+
+        cache_file = self._storage_dir / "device_cache.json"
+        if not cache_file.exists():
+            return None
+
+        try:
+            data = json.loads(cache_file.read_text())
+            cached_at = data.get("cached_at", 0)
+            devices = data.get("devices", [])
+
+            if not ignore_ttl:
+                age = time.time() - cached_at
+                if age > _DEVICE_CACHE_TTL:
+                    _LOGGER.debug("Device cache expired (%.0f hours old)", age / 3600)
+                    return None
+
+            # Ensure thing_name is populated
+            for d in devices:
+                if "thing_name" not in d and "macAddress" in d:
+                    d["thing_name"] = mac_to_thing_name(d["macAddress"])
+
+            return devices
+
+        except Exception as err:
+            _LOGGER.warning("Failed to load device cache: %s", err)
+            return None
+
+    def _save_device_cache(self, devices: list[dict]) -> None:
+        """Save device list to local cache."""
+        if not self._storage_dir:
+            return
+
+        cache_file = self._storage_dir / "device_cache.json"
+        try:
+            data = {
+                "cached_at": time.time(),
+                "email": self._email,
+                "devices": devices,
+            }
+            cache_file.write_text(json.dumps(data, indent=2))
+            _LOGGER.debug("Device cache saved (%d devices)", len(devices))
+        except Exception as err:
+            _LOGGER.warning("Failed to save device cache: %s", err)
 
     def _cognito_service_auth(self) -> str | None:
         """Authenticate the IoT service account via Cognito USER_SRP_AUTH.
