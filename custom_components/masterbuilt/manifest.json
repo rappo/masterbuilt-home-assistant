@@ -1,0 +1,15 @@
+{
+  "domain": "masterbuilt",
+  "name": "Masterbuilt Gravity Series",
+  "codeowners": ["@rappo"],
+  "config_flow": true,
+  "documentation": "https://github.com/rappo/masterbuilt",
+  "iot_class": "cloud_push",
+  "requirements": [
+    "boto3>=1.35",
+    "pycognito>=2024.12",
+    "PyJWT>=2.9",
+    "awsiotsdk>=1.22"
+  ],
+  "version": "1.0.0"
+}
