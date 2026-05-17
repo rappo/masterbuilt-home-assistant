@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import logging
+import time
+from collections import deque
 from typing import Any
 
 from homeassistant.components.sensor import (
@@ -45,7 +47,7 @@ async def async_setup_entry(
         entities.append(
             MasterbuiltTemperatureSensor(
                 coordinator, thing_name, mac, name,
-                key="mainTemp", label="Temperature",
+                key="mainTemp", label="Chamber Temperature",
             )
         )
 
@@ -94,6 +96,19 @@ async def async_setup_entry(
                 icon="mdi:chip",
             )
         )
+
+        # Fuel status (inferred from intensity + temp patterns)
+        entities.append(
+            MasterbuiltFuelSensor(coordinator, thing_name, mac, name)
+        )
+
+        # Cook session tracker per probe
+        for i in range(1, MAX_PROBES + 1):
+            entities.append(
+                MasterbuiltCookSessionSensor(
+                    coordinator, thing_name, mac, name, probe_num=i,
+                )
+            )
 
     async_add_entities(entities)
 
@@ -252,3 +267,235 @@ class MasterbuiltDiagnosticSensor(MasterbuiltSensorBase):
         """Extract diagnostic value from state."""
         if self._key == "firmware":
             self._attr_native_value = state.get("vers")
+
+
+class MasterbuiltFuelSensor(MasterbuiltSensorBase):
+    """Inferred fuel level based on fan intensity vs temperature performance.
+
+    Logic:
+    - Good: intensity is moderate or temp is meeting/exceeding target
+    - Low: intensity is at max but temp is below target for sustained period
+    - Critical: intensity at max AND temp is dropping significantly below target
+    - Idle: grill is off or not engaged
+    """
+
+    _attr_icon = "mdi:fire-alert"
+
+    # Rolling window of (timestamp, intensity, temp_delta) samples
+    _WINDOW_SIZE = 30  # ~2.5 min at 5s intervals
+
+    def __init__(self, coordinator, thing_name, mac, device_name):
+        """Initialize."""
+        super().__init__(
+            coordinator, thing_name, mac, device_name,
+            "fuel_status", "Fuel Status",
+        )
+        self._history: deque[tuple[float, int, float]] = deque(maxlen=self._WINDOW_SIZE)
+        self._attr_native_value = "Unknown"
+
+    def _update_from_state(self, state: dict[str, Any]) -> None:
+        """Compute fuel status from intensity and temp trends."""
+        if not state.get("pwrOn") or not state.get("engaged"):
+            self._attr_native_value = "Idle"
+            self._attr_icon = "mdi:fire-off"
+            self._history.clear()
+            return
+
+        # Get active heat source
+        heat = state.get("heat", {})
+        active = None
+        for key in ["t2", "t1", "t3", "t4"]:
+            source = heat.get(key)
+            if isinstance(source, dict) and (source.get("heating") or source.get("trgt")):
+                active = source
+                break
+
+        if not active:
+            self._attr_native_value = "Idle"
+            return
+
+        intensity = active.get("intensity", 0)
+        target = active.get("trgt", 0)
+        main_temp = state.get("mainTemp", 0)
+        max_intensity = 10  # max fan speed
+
+        temp_delta = main_temp - target  # positive = above target, negative = below
+
+        self._history.append((time.time(), intensity, temp_delta))
+
+        # Need at least 10 samples (~50s) for meaningful analysis
+        if len(self._history) < 10:
+            self._attr_native_value = "Good"
+            self._attr_icon = "mdi:fire"
+            return
+
+        # Analyze recent window
+        recent = list(self._history)
+        avg_intensity = sum(s[1] for s in recent) / len(recent)
+        avg_delta = sum(s[2] for s in recent) / len(recent)
+        # Check if temp is trending down
+        first_half_delta = sum(s[2] for s in recent[:len(recent)//2]) / (len(recent)//2)
+        second_half_delta = sum(s[2] for s in recent[len(recent)//2:]) / (len(recent) - len(recent)//2)
+        temp_trend = second_half_delta - first_half_delta  # negative = getting worse
+
+        high_intensity = avg_intensity >= max_intensity * 0.7  # 70%+ fan
+        max_fan = avg_intensity >= max_intensity * 0.9  # 90%+ fan
+
+        if max_fan and avg_delta < -30 and temp_trend < -5:
+            self._attr_native_value = "Critical"
+            self._attr_icon = "mdi:fire-alert"
+        elif high_intensity and avg_delta < -15 and temp_trend < 0:
+            self._attr_native_value = "Low"
+            self._attr_icon = "mdi:fire-alert"
+        elif high_intensity and avg_delta < -5:
+            self._attr_native_value = "Getting Low"
+            self._attr_icon = "mdi:fire"
+        else:
+            self._attr_native_value = "Good"
+            self._attr_icon = "mdi:fire"
+
+        self._attr_extra_state_attributes = {
+            "avg_intensity": round(avg_intensity, 1),
+            "temp_vs_target": round(avg_delta, 1),
+            "temp_trend": round(temp_trend, 1),
+        }
+
+
+class MasterbuiltCookSessionSensor(MasterbuiltSensorBase):
+    """Cook session tracker — monitors probe progress with stall detection.
+
+    States:
+    - Idle: probe not connected or no target set
+    - Cooking: temp is rising normally
+    - Stalling: temp hasn't changed more than 2°F in 10+ min
+    - Approaching: within 10°F of target
+    - Done: target reached
+    - Concern: chamber temp dropped significantly (possible fire out)
+    """
+
+    _STALL_WINDOW = 120  # 10 min at 5s intervals
+    _STALL_THRESHOLD = 2.0  # °F change threshold for stall detection
+
+    def __init__(self, coordinator, thing_name, mac, device_name, probe_num: int):
+        """Initialize."""
+        super().__init__(
+            coordinator, thing_name, mac, device_name,
+            f"cook_session_{probe_num}", f"Probe {probe_num} Session",
+        )
+        self._probe_num = probe_num
+        self._temp_history: deque[tuple[float, float]] = deque(maxlen=self._STALL_WINDOW)
+        self._attr_native_value = "Idle"
+        self._attr_icon = "mdi:grill-outline"
+        self._peak_temp: float = 0
+        self._session_start: float | None = None
+
+    def _update_from_state(self, state: dict[str, Any]) -> None:
+        """Track cook progress."""
+        probes = state.get("probes", {})
+        probe = probes.get(f"p{self._probe_num}") if probes else None
+
+        if probe is None:
+            self._attr_native_value = "Idle"
+            self._attr_icon = "mdi:grill-outline"
+            self._attr_available = False
+            self._temp_history.clear()
+            self._peak_temp = 0
+            self._session_start = None
+            return
+
+        self._attr_available = True
+        temp = probe.get("temp", 0)
+        target = probe.get("trgt", 0)
+        main_temp = state.get("mainTemp", 0)
+
+        # Track session start
+        if self._session_start is None and target > 0:
+            self._session_start = time.time()
+
+        now = time.time()
+        self._temp_history.append((now, temp))
+        self._peak_temp = max(self._peak_temp, temp)
+
+        # Get active heat source for chamber analysis
+        heat_target = 0
+        heat = state.get("heat", {})
+        for key in ["t2", "t1", "t3", "t4"]:
+            source = heat.get(key)
+            if isinstance(source, dict) and source.get("trgt"):
+                heat_target = source["trgt"]
+                break
+
+        # Determine state
+        if target <= 0:
+            status = "Idle"
+            icon = "mdi:grill-outline"
+        elif temp >= target:
+            status = "Done"
+            icon = "mdi:check-circle"
+        elif heat_target > 0 and main_temp < heat_target - 40:
+            # Chamber temp way below target — fire concern
+            status = "Concern"
+            icon = "mdi:alert-circle"
+        elif target - temp <= 10:
+            status = "Approaching"
+            icon = "mdi:target"
+        elif self._is_stalling():
+            status = "Stalling"
+            icon = "mdi:pause-circle"
+        else:
+            status = "Cooking"
+            icon = "mdi:grill"
+
+        self._attr_native_value = status
+        self._attr_icon = icon
+
+        # Useful attributes for automations
+        attrs = {
+            "probe_temp": temp,
+            "probe_target": target,
+            "degrees_remaining": max(0, target - temp),
+            "peak_temp": self._peak_temp,
+        }
+        if self._session_start:
+            elapsed = now - self._session_start
+            attrs["session_minutes"] = round(elapsed / 60, 1)
+            if target > temp and elapsed > 60:
+                # Estimate time remaining based on recent rate
+                rate = self._recent_rate()
+                if rate and rate > 0:
+                    remaining_deg = target - temp
+                    attrs["est_minutes_remaining"] = round(remaining_deg / rate, 0)
+
+        self._attr_extra_state_attributes = attrs
+
+    def _is_stalling(self) -> bool:
+        """Detect if the probe temp has stalled."""
+        if len(self._temp_history) < 60:  # need ~5 min of data
+            return False
+
+        recent = list(self._temp_history)
+        # Check last 5 minutes of readings
+        five_min_ago = time.time() - 300
+        window = [t for ts, t in recent if ts >= five_min_ago]
+        if len(window) < 20:
+            return False
+
+        temp_range = max(window) - min(window)
+        return temp_range <= self._STALL_THRESHOLD
+
+    def _recent_rate(self) -> float | None:
+        """Calculate recent temperature change rate in °F/min."""
+        if len(self._temp_history) < 20:
+            return None
+
+        recent = list(self._temp_history)
+        # Use last ~5 minutes
+        five_min_ago = time.time() - 300
+        window = [(ts, t) for ts, t in recent if ts >= five_min_ago]
+        if len(window) < 10:
+            return None
+
+        time_span = (window[-1][0] - window[0][0]) / 60  # minutes
+        temp_span = window[-1][1] - window[0][1]
+
+        return temp_span / time_span if time_span > 0 else None
