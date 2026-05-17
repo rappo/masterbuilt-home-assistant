@@ -99,7 +99,7 @@ async def async_setup_entry(
 
         # Fuel status (inferred from intensity + temp patterns)
         entities.append(
-            MasterbuiltFuelSensor(coordinator, thing_name, mac, name)
+            MasterbuiltFireHealthSensor(coordinator, thing_name, mac, name)
         )
 
         # Cook session tracker per probe
@@ -269,13 +269,16 @@ class MasterbuiltDiagnosticSensor(MasterbuiltSensorBase):
             self._attr_native_value = state.get("vers")
 
 
-class MasterbuiltFuelSensor(MasterbuiltSensorBase):
-    """Inferred fuel level based on fan intensity vs temperature performance.
+class MasterbuiltFireHealthSensor(MasterbuiltSensorBase):
+    """Inferred fire health based on fan intensity vs temperature performance.
+
+    Detects combustion problems: low fuel, fire out, ash buildup, wet wood,
+    airflow blockage — anything causing the fire to underperform.
 
     Logic:
-    - Good: intensity is moderate or temp is meeting/exceeding target
-    - Low: intensity is at max but temp is below target for sustained period
-    - Critical: intensity at max AND temp is dropping significantly below target
+    - Healthy: temp is meeting/exceeding target
+    - Struggling: high fan intensity but temp below target
+    - Failing: max fan AND temp dropping significantly
     - Idle: grill is off or not engaged
     """
 
@@ -288,13 +291,14 @@ class MasterbuiltFuelSensor(MasterbuiltSensorBase):
         """Initialize."""
         super().__init__(
             coordinator, thing_name, mac, device_name,
-            "fuel_status", "Fuel Status",
+            "fire_health", "Fire Health",
         )
         self._history: deque[tuple[float, int, float]] = deque(maxlen=self._WINDOW_SIZE)
         self._attr_native_value = "Unknown"
+        self._max_seen_intensity = 10  # dynamically learned
 
     def _update_from_state(self, state: dict[str, Any]) -> None:
-        """Compute fuel status from intensity and temp trends."""
+        """Compute fire health from intensity and temp trends."""
         if not state.get("pwrOn") or not state.get("engaged"):
             self._attr_native_value = "Idle"
             self._attr_icon = "mdi:fire-off"
@@ -317,7 +321,10 @@ class MasterbuiltFuelSensor(MasterbuiltSensorBase):
         intensity = active.get("intensity", 0)
         target = active.get("trgt", 0)
         main_temp = state.get("mainTemp", 0)
-        max_intensity = 10  # max fan speed
+
+        # Learn the max intensity dynamically
+        if intensity > self._max_seen_intensity:
+            self._max_seen_intensity = intensity
 
         temp_delta = main_temp - target  # positive = above target, negative = below
 
@@ -325,7 +332,7 @@ class MasterbuiltFuelSensor(MasterbuiltSensorBase):
 
         # Need at least 10 samples (~50s) for meaningful analysis
         if len(self._history) < 10:
-            self._attr_native_value = "Good"
+            self._attr_native_value = "Healthy"
             self._attr_icon = "mdi:fire"
             return
 
@@ -338,26 +345,28 @@ class MasterbuiltFuelSensor(MasterbuiltSensorBase):
         second_half_delta = sum(s[2] for s in recent[len(recent)//2:]) / (len(recent) - len(recent)//2)
         temp_trend = second_half_delta - first_half_delta  # negative = getting worse
 
-        high_intensity = avg_intensity >= max_intensity * 0.7  # 70%+ fan
-        max_fan = avg_intensity >= max_intensity * 0.9  # 90%+ fan
+        max_ref = max(self._max_seen_intensity, 10)
+        high_intensity = avg_intensity >= max_ref * 0.7
+        max_fan = avg_intensity >= max_ref * 0.9
 
         if max_fan and avg_delta < -30 and temp_trend < -5:
-            self._attr_native_value = "Critical"
+            self._attr_native_value = "Failing"
             self._attr_icon = "mdi:fire-alert"
         elif high_intensity and avg_delta < -15 and temp_trend < 0:
-            self._attr_native_value = "Low"
+            self._attr_native_value = "Struggling"
             self._attr_icon = "mdi:fire-alert"
         elif high_intensity and avg_delta < -5:
-            self._attr_native_value = "Getting Low"
+            self._attr_native_value = "Check Fire"
             self._attr_icon = "mdi:fire"
         else:
-            self._attr_native_value = "Good"
+            self._attr_native_value = "Healthy"
             self._attr_icon = "mdi:fire"
 
         self._attr_extra_state_attributes = {
             "avg_intensity": round(avg_intensity, 1),
             "temp_vs_target": round(avg_delta, 1),
             "temp_trend": round(temp_trend, 1),
+            "max_intensity_seen": self._max_seen_intensity,
         }
 
 
