@@ -299,3 +299,25 @@ Shadow clears `desired` once the grill's `reported` matches.
   "RSSI": -42
 }
 ```
+
+### Key Clarifications
+
+**Probe Mapping**: `mainTemp` is the grill/chamber temperature (separate sensor). 
+`probes.p1`–`p4` are the 4 meat probe ports. With only 1 probe plugged in,
+only `p1` has data; the rest are `null`. The grill has 4 probe ports + the
+built-in chamber temp sensor.
+
+**`update` / `trigger` fields**: These are firmware update flags:
+- `update: 0` = no update available, `1` = update available
+- `trigger: 1` = start firmware update (write via desired state)
+- The app's "auto-update" toggle is an app-side preference stored locally
+  (`updateFirmwareSessionCheck`), not a shadow field. Cannot be controlled via IoT.
+
+**Door/Lid Override**: The door (`doorOpn`) and lid (`lidOpn`) sensors are known
+failure points. Since these are shadow fields, we can write:
+```json
+{"state": {"desired": {"doorOpn": false}}}
+```
+This tells the controller the door is closed, bypassing a faulty sensor.
+Set to `null` to clear the override and return to normal sensor behavior.
+HA integration exposes this as a switch under device config.

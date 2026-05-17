@@ -3,7 +3,7 @@
 DOMAIN = "masterbuilt"
 
 # Platforms
-PLATFORMS = ["sensor", "binary_sensor", "number"]
+PLATFORMS = ["sensor", "binary_sensor", "number", "switch"]
 
 # AWS / Cognito (from APK v1.0.41)
 COGNITO_REGION = "us-east-2"
