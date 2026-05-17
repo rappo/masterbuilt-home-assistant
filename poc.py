@@ -6,6 +6,7 @@ service account for IoT certificate + MQTT.
 """
 
 import base64
+import hashlib
 import json
 import sys
 import time
@@ -18,6 +19,10 @@ from pathlib import Path
 import boto3
 import requests
 from pycognito import Cognito
+from dotenv import load_dotenv
+import os
+
+load_dotenv()
 
 # =============================================================================
 # Constants from APK v1.0.41
@@ -40,6 +45,21 @@ IOT_ENDPOINT = "a386xm06thrxxr-ats.iot.us-east-2.amazonaws.com"
 
 CERT_DIR = Path(__file__).parent / "certs"
 DEVICE_ID_FILE = CERT_DIR / "device_id.txt"
+
+# IoT Thing name suffix (hardcoded in APK J1/f.o())
+THING_NAME_SUFFIX = ".Kavry9-vaqsar-wirtok"
+
+
+def mac_to_thing_name(mac: str) -> str:
+    """Convert MAC address to IoT thingName.
+    
+    The app (J1/f.o()) takes the BLE macAddress, strips the first 4 chars,
+    lowercases, appends a hardcoded suffix, then MD5-hashes the result.
+    
+    MAC '4248a1b2c3d4e5f6' → 'a1b2c3d4e5f6.Kavry9-vaqsar-wirtok' → MD5
+    """
+    intermediate = mac[4:].lower() + THING_NAME_SUFFIX
+    return hashlib.md5(intermediate.encode()).hexdigest()
 
 
 def cas_login(email: str, password: str) -> dict:
@@ -206,12 +226,17 @@ def connect_and_read_shadow(cert_info: dict, thing_name: str, client_id: str):
     connect_future = connection.connect()
     connect_future.result(timeout=15)
     print(f"   ✅ MQTT Connected!")
+    time.sleep(1)  # Let clean_session complete
     
     received = []
     
     def on_message(topic, payload, **kwargs):
-        received.append(json.loads(payload))
-        print(f"   📨 Shadow received!")
+        data = json.loads(payload)
+        received.append(data)
+        if "code" in data and data["code"] == 404:
+            print(f"   ⚠️  Shadow not found (thing may not exist)")
+        else:
+            print(f"   📨 Shadow received!")
     
     # Subscribe
     shadow_get = f"$aws/things/{thing_name}/shadow/get/accepted"
@@ -294,8 +319,8 @@ def main():
     print("🔥 Masterbuilt Gravity Series — PoC v4")
     print("=" * 60)
     
-    email = input("\nMasterbuilt email: ").strip()
-    password = getpass.getpass("Masterbuilt password: ")
+    email = os.getenv("MASTERBUILT_EMAIL") or input("\nMasterbuilt email: ").strip()
+    password = os.getenv("MASTERBUILT_PASSWORD") or getpass.getpass("Masterbuilt password: ")
     
     # 1) CAS login
     auth = cas_login(email, password)
@@ -314,16 +339,17 @@ def main():
     # 5) Attach policy for the device
     mac = devices[0]["macAddress"]
     device_name = devices[0].get("givenName", "unknown")
+    thing_name = mac_to_thing_name(mac)
     print(f"\n   Using device: {device_name} (MAC: {mac})")
+    print(f"   ThingName: {thing_name}")
     
-    # Attach IoT policy (uses correct @SerializedName field names)
+    # Attach IoT policy — thingName must match what we subscribe to
     device_id = attach_policy(
         cert_arn=cert_info["certificateArn"],
-        thing_name=mac,
+        thing_name=thing_name,
     )
     
-    # 6) Connect and read shadow — thingName must be lowercase MAC
-    thing_name = mac.lower()
+    # 6) Connect and read shadow
     try:
         connect_and_read_shadow(cert_info, thing_name, client_id=device_id)
     except Exception as e:

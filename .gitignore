@@ -10,6 +10,9 @@ build/
 # IoT certificates (sensitive)
 certs/
 
+# Credentials
+.env
+
 # APK files (large)
 *.apk
 apk_extracted/
