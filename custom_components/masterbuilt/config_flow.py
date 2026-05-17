@@ -10,7 +10,6 @@ import voluptuous as vol
 from homeassistant.config_entries import ConfigFlow, ConfigFlowResult
 
 from .const import CONF_EMAIL, CONF_PASSWORD, DOMAIN
-from .masterbuilt_api import MasterbuiltAPI
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -34,7 +33,9 @@ class MasterbuiltConfigFlow(ConfigFlow, domain=DOMAIN):
             await self.async_set_unique_id(email.lower())
             self._abort_if_unique_id_configured()
 
-            # Validate credentials
+            # Validate credentials (deferred import — deps may not be installed yet)
+            from .masterbuilt_api import MasterbuiltAPI  # noqa: E402
+
             api = MasterbuiltAPI(email, password, storage_dir=None)
             try:
                 auth_ok = await self.hass.async_add_executor_job(api.authenticate)

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import hmac
 import json
 import logging
 import uuid
@@ -11,9 +12,7 @@ from pathlib import Path
 from typing import Any
 
 import boto3
-import jwt as pyjwt
 import requests
-from pycognito import Cognito
 
 from .const import (
     CAS_API_BASE,
@@ -42,15 +41,27 @@ def mac_to_thing_name(mac: str) -> str:
     return hashlib.md5(intermediate.encode()).hexdigest()
 
 
+def _compute_secret_hash(username: str, client_id: str, client_secret: str) -> str:
+    """Compute Cognito SECRET_HASH for SRP auth."""
+    message = username + client_id
+    dig = hmac.new(
+        client_secret.encode("utf-8"),
+        message.encode("utf-8"),
+        hashlib.sha256,
+    ).digest()
+    return base64.b64encode(dig).decode("utf-8")
+
+
 class MasterbuiltAPI:
     """API client for Masterbuilt cloud services."""
 
-    def __init__(self, email: str, password: str, storage_dir: Path) -> None:
+    def __init__(self, email: str, password: str, storage_dir: Path | None) -> None:
         """Initialize the API client."""
         self._email = email
         self._password = password
         self._storage_dir = storage_dir
-        self._storage_dir.mkdir(parents=True, exist_ok=True)
+        if storage_dir:
+            storage_dir.mkdir(parents=True, exist_ok=True)
         self._cas_token: str | None = None
         self._devices: list[dict] = []
 
@@ -77,10 +88,7 @@ class MasterbuiltAPI:
                 return False
 
             self._cas_token = resp.json()["token"]
-            claims = pyjwt.decode(
-                self._cas_token, options={"verify_signature": False}
-            )
-            _LOGGER.info("Logged in as %s", claims.get("email"))
+            _LOGGER.info("CAS login successful for %s", self._email)
             return True
 
         except Exception as err:
@@ -112,11 +120,51 @@ class MasterbuiltAPI:
             _LOGGER.error("Device fetch error: %s", err)
             return []
 
+    def _cognito_service_auth(self) -> str | None:
+        """Authenticate the IoT service account via Cognito USER_PASSWORD_AUTH.
+
+        Returns the id_token or None on failure.
+        Uses direct boto3 instead of pycognito to avoid native C dependencies.
+        """
+        try:
+            client = boto3.client(
+                "cognito-idp",
+                region_name=COGNITO_REGION,
+                # Use anonymous credentials — InitiateAuth is unauthenticated
+                aws_access_key_id="",
+                aws_secret_access_key="",
+            )
+
+            secret_hash = _compute_secret_hash(
+                IOT_SERVICE_USERNAME, COGNITO_APP_CLIENT_ID, COGNITO_APP_CLIENT_SECRET
+            )
+
+            resp = client.initiate_auth(
+                ClientId=COGNITO_APP_CLIENT_ID,
+                AuthFlow="USER_PASSWORD_AUTH",
+                AuthParameters={
+                    "USERNAME": IOT_SERVICE_USERNAME,
+                    "PASSWORD": IOT_SERVICE_PASSWORD,
+                    "SECRET_HASH": secret_hash,
+                },
+            )
+            id_token = resp["AuthenticationResult"]["IdToken"]
+            _LOGGER.info("Cognito service account auth successful")
+            return id_token
+
+        except Exception as err:
+            _LOGGER.error("Cognito service auth failed: %s", err)
+            return None
+
     def provision_certificate(self) -> dict | None:
         """Create IoT certificate and attach policy for all devices.
 
         Returns dict with key_path, cert_path, device_id or None on failure.
         """
+        if not self._storage_dir:
+            _LOGGER.error("No storage dir configured")
+            return None
+
         cert_dir = self._storage_dir / "certs"
         cert_dir.mkdir(exist_ok=True)
 
@@ -142,16 +190,12 @@ class MasterbuiltAPI:
             }
 
         try:
-            # Authenticate service account
-            u = Cognito(
-                COGNITO_USER_POOL_ID,
-                COGNITO_APP_CLIENT_ID,
-                client_secret=COGNITO_APP_CLIENT_SECRET,
-                username=IOT_SERVICE_USERNAME,
-            )
-            u.authenticate(password=IOT_SERVICE_PASSWORD)
+            # Authenticate service account via direct boto3
+            id_token = self._cognito_service_auth()
+            if not id_token:
+                return None
 
-            # Get AWS credentials
+            # Get AWS credentials via Identity Pool
             identity_client = boto3.client(
                 "cognito-identity", region_name=COGNITO_REGION
             )
@@ -160,11 +204,11 @@ class MasterbuiltAPI:
             )
             identity = identity_client.get_id(
                 IdentityPoolId=COGNITO_IDENTITY_POOL_ID,
-                Logins={provider: u.id_token},
+                Logins={provider: id_token},
             )
             creds = identity_client.get_credentials_for_identity(
                 IdentityId=identity["IdentityId"],
-                Logins={provider: u.id_token},
+                Logins={provider: id_token},
             )["Credentials"]
 
             # Create certificate
