@@ -5,7 +5,7 @@ Goal: Build a Home Assistant custom integration for real-time monitoring and con
 
 ## Status
 
-**✅ Proof of concept working** — MQTT connection established, reading device shadow.
+**✅ Full bidirectional control achieved** — live telemetry + remote control working.
 
 ### What works
 - CAS API authentication (OAuth client credentials + user login)
@@ -13,7 +13,14 @@ Goal: Build a Home Assistant custom integration for real-time monitoring and con
 - IoT certificate provisioning (via shared Cognito service account)
 - IoT policy attachment (via Masterbuilt's Elastic Beanstalk API)
 - MQTT connection (certificate-based mutual TLS)
-- Device shadow read (pending final validation)
+- **Live telemetry** — temps, probes, heat, door/lid status every ~5s
+- **Remote control** — set probe targets, grill temperature via shadow desired state
+
+### ThingName Formula
+```python
+import hashlib
+thing_name = hashlib.md5((mac[4:].lower() + ".Kavry9-vaqsar-wirtok").encode()).hexdigest()
+```
 
 ### Architecture
 

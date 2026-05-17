@@ -49,7 +49,7 @@ Phone App
 5. Policy Attachment:
    - POST masterbuiltaws-production...elasticbeanstalk.com/aws/policy
    - Body: {
-       aws_iot_thing_name: <MAC lowercase>,
+       aws_iot_thing_name: <thingName (MD5 hash, see below)>,
        aws_iot_certificate_arn: <cert ARN>,
        client_device_id: <random hex, used as MQTT client ID>
      }
@@ -59,8 +59,22 @@ Phone App
    - Endpoint: a386xm06thrxxr-ats.iot.us-east-2.amazonaws.com
    - Auth: mTLS (certificate from step 4)
    - Client ID: same as client_device_id from step 5
-   - ThingName: lowercase MAC address
+   - ThingName: MD5(MAC[4:].lower() + ".Kavry9-vaqsar-wirtok")
 ```
+
+### ThingName Derivation (CRITICAL)
+The IoT thingName is NOT the raw MAC address. The app (J1/f.o()) transforms it:
+```python
+import hashlib
+intermediate = mac[4:].lower() + ".Kavry9-vaqsar-wirtok"  # strip 4-char prefix, append suffix
+thing_name = hashlib.md5(intermediate.encode()).hexdigest()  # MD5 hash
+
+# Example: MAC "4248a1b2c3d4e5f6"
+# intermediate = "a1b2c3d4e5f6.Kavry9-vaqsar-wirtok"
+# thing_name = "0123456789abcdef0123456789abcdef"
+```
+Discovered via `adb logcat` — the app logs the actual MQTT topic it subscribes to.
+The suffix ".Kavry9-vaqsar-wirtok" is hardcoded in the APK (J1/f.smali).
 
 ## Extracted Credentials (Universal — same for all app installs)
 
@@ -129,9 +143,9 @@ Endpoint: `POST /aws/policy`
 **CRITICAL**: The JSON field names use `@SerializedName` annotations that differ from the Kotlin field names:
 | Kotlin field | JSON key (wire format) | Value |
 |---|---|---|
-| `thingName` | `aws_iot_thing_name` | Device MAC (lowercase) |
+| `thingName` | `aws_iot_thing_name` | ThingName (MD5 hash — see derivation above) |
 | `certificateArn` | `aws_iot_certificate_arn` | Full ARN from cert creation |
-| `deviceId` | `client_device_id` | Random hex string (Android device ID) |
+| `deviceId` | `client_device_id` | Random hex string (simulates Android device ID) |
 
 ## Auth Flow Discovery
 
@@ -152,10 +166,21 @@ Endpoint: `POST /aws/policy`
 
 ## Device Shadow Data Model (AWS IoT)
 
-### Topics
-- Subscribe: `$aws/things/{thingName}/shadow/update/accepted`
-- Publish: `$aws/things/{thingName}/shadow/update`
-- thingName = device MAC address (format TBD)
+### Topics (confirmed via live testing)
+- Get shadow: `$aws/things/{thingName}/shadow/get` → response on `get/accepted`
+- Subscribe updates: `$aws/things/{thingName}/shadow/update/accepted`
+- Subscribe live docs: `$aws/things/{thingName}/shadow/update/documents`
+- Set desired state: Publish to `$aws/things/{thingName}/shadow/update`
+- thingName = MD5(MAC[4:].lower() + ".Kavry9-vaqsar-wirtok")
+
+### Writing State (Control)
+Publish to `$aws/things/{thingName}/shadow/update` with desired state:
+```json
+{"state": {"desired": {"probes": {"p1": {"trgt": 203}}}}}  // Set probe target
+{"state": {"desired": {"heat": {"t2": {"trgt": 250}}}}}     // Set grill temp
+```
+The grill picks up the delta, applies it, and reports back the new state.
+Shadow clears `desired` once the grill's `reported` matches.
 
 ### DeviceAWSShadowDTO
 | Field | Type | Description |
@@ -235,10 +260,42 @@ Endpoint: `POST /aws/policy`
 - Service account authenticates with Cognito User Pool us-east-2_91Wt2hzCz ✅
 - Identity Pool grants authenticated role: Cognito_CertificateCreatorsIdentityPoolAuth_Role
 - CreateKeysAndCertificate succeeds with authenticated credentials ✅
-- Policy API field names discovered via @SerializedName annotations in AttachPolicyRequestDTO.smali
+- Policy API field names discovered via @SerializedName annotations in AttachPolicyRequestDTO.smali ✅
 - Policy attachment succeeds (HTTP 201) ✅
-- **MQTT connection established** with certificate-based mTLS ✅
-- thingName = lowercase MAC address confirmed
+- MQTT connection established with certificate-based mTLS ✅
 - client_id = client_device_id from policy API call
-- TODO: Fix subscribe/publish tuple bug, read live shadow data
-- TODO: Build HA integration
+- Shadow 404: thingName was wrong (raw MAC doesn't match IoT Thing registry)
+- Discovered J1/f.o() transform: MAC[4:].lower() + ".Kavry9-vaqsar-wirtok"
+- Used `adb logcat` to capture actual MQTT topic from the running app
+- **thingName = MD5 hash of the intermediate string** ✅
+- **Live shadow data received** — full grill telemetry streaming every ~5s ✅
+- **Write control confirmed** — set probe target temp from 200→203°F ✅
+- Full bidirectional control achieved: read temps, probes, door/lid + set targets
+
+### Confirmed Shadow Data (from live grill)
+```json
+{
+  "model": "C:G:P26:1:D",
+  "vers": "3.0.01",
+  "mac": "a1b2c3d4e5f6",
+  "pwrOn": true,
+  "fah": true,
+  "engaged": true,
+  "doorOpn": false,
+  "mainTemp": 224,
+  "heat": {
+    "t2": {"heating": true, "intensity": 4, "trgt": 225, "max": 700, "min": 150},
+    "t1": {"heating": false},
+    "t3": {"heating": false},
+    "t4": {"heating": false}
+  },
+  "probes": {
+    "p1": {"temp": 111, "trgt": 203},
+    "p2": null, "p3": null, "p4": null
+  },
+  "errors": [0, 0, 0, 0, 0],
+  "timers": null,
+  "ssid": "my-wifi",
+  "RSSI": -42
+}
+```
