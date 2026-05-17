@@ -254,6 +254,10 @@ custom_components/masterbuilt/
 
 No native C dependencies. The integration uses a pure-Python SRP implementation to avoid `pycognito`/`warrant` which require native builds unavailable on HAOS.
 
+## Credits
+
+Built by [rappo](https://github.com/rappo) with significant assistance from **Claude Opus 4.6** (Anthropic) — from APK reverse engineering and AWS IoT protocol analysis through to the pure-Python Cognito SRP implementation and fire health inference algorithm.
+
 ## License
 
 This project is provided as-is for personal use. Use at your own risk.
