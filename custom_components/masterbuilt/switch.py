@@ -1,4 +1,4 @@
-"""Switch platform for Masterbuilt integration — door/lid sensor overrides."""
+"""Switch platform for Masterbuilt integration — power control and sensor overrides."""
 
 from __future__ import annotations
 
@@ -33,6 +33,13 @@ async def async_setup_entry(
         name = device.get("givenName", "Smoker")
         mac = device["macAddress"]
 
+        # Power on/off — matches the Android app's power toggle
+        entities.append(
+            MasterbuiltPowerSwitch(
+                coordinator, thing_name, mac, name,
+            )
+        )
+
         # Door sensor override — lets you tell the controller the door is closed
         # even when the physical sensor reports open (useful for failed sensors)
         entities.append(
@@ -55,6 +62,88 @@ async def async_setup_entry(
         )
 
     async_add_entities(entities)
+
+
+class MasterbuiltPowerSwitch(SwitchEntity):
+    """Switch to turn the smoker on or off.
+
+    Writes {pwrOn: true/false} to the AWS IoT desired shadow state,
+    matching the power control in the Masterbuilt Android app.
+    Tracks current power state from the reported shadow.
+    """
+
+    _attr_has_entity_name = True
+    _attr_should_poll = False
+    _attr_device_class = SwitchDeviceClass.SWITCH
+    _attr_icon = "mdi:power"
+
+    def __init__(
+        self,
+        coordinator: MasterbuiltCoordinator,
+        thing_name: str,
+        mac: str,
+        device_name: str,
+    ) -> None:
+        """Initialize the power switch."""
+        self._coordinator = coordinator
+        self._thing_name = thing_name
+        self._attr_name = "Power"
+        self._attr_unique_id = f"{mac}_power_switch"
+        self._attr_is_on = False
+        self._attr_device_info = DeviceInfo(
+            identifiers={(DOMAIN, mac)},
+            name=device_name,
+            manufacturer="Masterbuilt",
+            model="Gravity Series",
+        )
+
+    async def async_added_to_hass(self) -> None:
+        """Subscribe to dispatcher signals."""
+        self.async_on_remove(
+            async_dispatcher_connect(
+                self.hass,
+                f"{SIGNAL_DEVICE_UPDATE}_{self._thing_name}",
+                self._handle_update,
+            )
+        )
+        # Initialize from current state if available
+        state = self._coordinator.device_state.get(self._thing_name, {})
+        if state:
+            self._update_from_state(state)
+
+    @callback
+    def _handle_update(self, state: dict[str, Any]) -> None:
+        """Handle state update from shadow."""
+        self._update_from_state(state)
+        self.async_write_ha_state()
+
+    def _update_from_state(self, state: dict[str, Any]) -> None:
+        """Extract power state from reported shadow."""
+        if "pwrOn" in state:
+            self._attr_is_on = bool(state["pwrOn"])
+            self._attr_available = True
+        else:
+            self._attr_available = False
+
+    async def async_turn_on(self, **kwargs: Any) -> None:
+        """Turn the smoker on."""
+        await self.hass.async_add_executor_job(
+            self._coordinator.set_desired_state,
+            self._thing_name,
+            {"pwrOn": True},
+        )
+        self._attr_is_on = True
+        self.async_write_ha_state()
+
+    async def async_turn_off(self, **kwargs: Any) -> None:
+        """Turn the smoker off."""
+        await self.hass.async_add_executor_job(
+            self._coordinator.set_desired_state,
+            self._thing_name,
+            {"pwrOn": False},
+        )
+        self._attr_is_on = False
+        self.async_write_ha_state()
 
 
 class MasterbuiltSensorOverride(SwitchEntity):

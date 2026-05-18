@@ -37,6 +37,7 @@ Custom Home Assistant integration for the **Masterbuilt Gravity Series** smokers
 ### Switches
 | Entity | Description |
 |--------|-------------|
+| **Power** | Turn the smoker on or off — matches Android app power control |
 | **Door Sensor Override** | Force door sensor to "closed" — bypasses faulty hardware |
 | **Lid Sensor Override** | Force lid sensor to "closed" — bypasses faulty hardware |
 
