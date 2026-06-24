@@ -42,12 +42,10 @@ async def async_setup_entry(hass: HomeAssistant, entry: MasterbuiltConfigEntry) 
         _LOGGER.error("Failed to provision IoT certificate")
         return False
 
-    # Create coordinator and connect
+    # Create coordinator and connect (won't fail if grill is offline —
+    # the coordinator's reconnect loop handles recovery in background)
     coordinator = MasterbuiltCoordinator(hass, cert_info, devices)
-    connected = await coordinator.async_connect()
-    if not connected:
-        _LOGGER.error("Failed to connect to MQTT")
-        return False
+    await coordinator.async_connect()
 
     # Store for platforms to access
     hass.data.setdefault(DOMAIN, {})

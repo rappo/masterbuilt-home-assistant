@@ -13,7 +13,7 @@ from homeassistant.helpers.entity import DeviceInfo, EntityCategory
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
 from .const import DOMAIN
-from .coordinator import SIGNAL_DEVICE_UPDATE, MasterbuiltCoordinator
+from .coordinator import SIGNAL_CONNECTION_STATE, SIGNAL_DEVICE_UPDATE, MasterbuiltCoordinator
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -106,14 +106,32 @@ class MasterbuiltPowerSwitch(SwitchEntity):
                 self._handle_update,
             )
         )
+        self.async_on_remove(
+            async_dispatcher_connect(
+                self.hass,
+                SIGNAL_CONNECTION_STATE,
+                self._handle_connection_state,
+            )
+        )
+        # Set initial availability based on connection state
+        if not self._coordinator.entities_available:
+            self._attr_available = False
         # Initialize from current state if available
         state = self._coordinator.device_state.get(self._thing_name, {})
-        if state:
+        if state and self._coordinator.entities_available:
             self._update_from_state(state)
+
+    @callback
+    def _handle_connection_state(self, available: bool) -> None:
+        """Handle MQTT connection state change."""
+        if not available:
+            self._attr_available = False
+            self.async_write_ha_state()
 
     @callback
     def _handle_update(self, state: dict[str, Any]) -> None:
         """Handle state update from shadow."""
+        self._attr_available = True
         self._update_from_state(state)
         self.async_write_ha_state()
 
@@ -121,9 +139,6 @@ class MasterbuiltPowerSwitch(SwitchEntity):
         """Extract power state from reported shadow."""
         if "pwrOn" in state:
             self._attr_is_on = bool(state["pwrOn"])
-            self._attr_available = True
-        else:
-            self._attr_available = False
 
     async def async_turn_on(self, **kwargs: Any) -> None:
         """Turn the smoker on."""
@@ -192,10 +207,27 @@ class MasterbuiltSensorOverride(SwitchEntity):
                 self._handle_update,
             )
         )
+        self.async_on_remove(
+            async_dispatcher_connect(
+                self.hass,
+                SIGNAL_CONNECTION_STATE,
+                self._handle_connection_state,
+            )
+        )
+        if not self._coordinator.entities_available:
+            self._attr_available = False
+
+    @callback
+    def _handle_connection_state(self, available: bool) -> None:
+        """Handle MQTT connection state change."""
+        if not available:
+            self._attr_available = False
+            self.async_write_ha_state()
 
     @callback
     def _handle_update(self, state: dict[str, Any]) -> None:
         """Track whether the sensor is currently reporting open."""
+        self._attr_available = True
         self.async_write_ha_state()
 
     async def async_turn_on(self, **kwargs: Any) -> None:

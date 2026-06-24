@@ -16,7 +16,7 @@ from homeassistant.helpers.entity import DeviceInfo
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
 from .const import DOMAIN
-from .coordinator import SIGNAL_DEVICE_UPDATE, MasterbuiltCoordinator
+from .coordinator import SIGNAL_CONNECTION_STATE, SIGNAL_DEVICE_UPDATE, MasterbuiltCoordinator
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -100,13 +100,31 @@ class MasterbuiltBinarySensor(BinarySensorEntity):
                 self._handle_update,
             )
         )
+        self.async_on_remove(
+            async_dispatcher_connect(
+                self.hass,
+                SIGNAL_CONNECTION_STATE,
+                self._handle_connection_state,
+            )
+        )
+        # Set initial availability based on connection state
+        if not self._coordinator.entities_available:
+            self._attr_available = False
         state = self._coordinator.device_state.get(self._thing_name, {})
-        if state:
+        if state and self._coordinator.entities_available:
             self._update_from_state(state)
+
+    @callback
+    def _handle_connection_state(self, available: bool) -> None:
+        """Handle MQTT connection state change."""
+        if not available:
+            self._attr_available = False
+            self.async_write_ha_state()
 
     @callback
     def _handle_update(self, state: dict[str, Any]) -> None:
         """Handle state update."""
+        self._attr_available = True
         self._update_from_state(state)
         self.async_write_ha_state()
 

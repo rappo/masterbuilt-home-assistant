@@ -2,9 +2,9 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
-import threading
 import time
 from pathlib import Path
 from typing import Any, Callable
@@ -21,11 +21,13 @@ from .const import DOMAIN, IOT_ENDPOINT
 _LOGGER = logging.getLogger(__name__)
 
 SIGNAL_DEVICE_UPDATE = f"{DOMAIN}_device_update"
+SIGNAL_CONNECTION_STATE = f"{DOMAIN}_connection_state"
 
 # Reconnection settings
-_RECONNECT_MIN_DELAY = 5      # seconds
-_RECONNECT_MAX_DELAY = 300    # 5 minutes
-_RECONNECT_MAX_ATTEMPTS = 0   # 0 = infinite
+_RECONNECT_BASE_DELAY = 5       # seconds
+_RECONNECT_MAX_DELAY = 300      # 5 minutes
+_STALENESS_TIMEOUT = 120        # 2 minutes without a message = stale
+_HEARTBEAT_INTERVAL = 30        # check every 30 seconds
 
 
 class MasterbuiltCoordinator:
@@ -44,7 +46,10 @@ class MasterbuiltCoordinator:
         self._connection: mqtt.Connection | None = None
         self._connected = False
         self._shutting_down = False
-        self._reconnect_thread: threading.Thread | None = None
+        self._reconnect_task: asyncio.Task | None = None
+        self._heartbeat_task: asyncio.Task | None = None
+        self._last_message_time: float = 0.0
+        self._entities_available = False
 
         # Shadow state per device: {thing_name: {reported state dict}}
         self.device_state: dict[str, dict[str, Any]] = {
@@ -57,18 +62,41 @@ class MasterbuiltCoordinator:
         return self._connected
 
     @property
+    def entities_available(self) -> bool:
+        """Return whether entities should report as available.
+
+        True only when connected AND we've received at least one message recently.
+        """
+        return self._entities_available
+
+    @property
     def devices(self) -> dict[str, dict]:
         """Return device info dict keyed by thing_name."""
         return self._devices
 
     async def async_connect(self) -> bool:
-        """Connect to MQTT broker and subscribe to shadow topics."""
+        """Connect to MQTT broker and subscribe to shadow topics.
+
+        Returns True if connected, False if connection failed.
+        Either way, starts background tasks to maintain the connection.
+        """
         try:
             result = await self.hass.async_add_executor_job(self._connect)
-            return result
+            if result:
+                self._set_entities_available(True)
         except Exception as err:
             _LOGGER.error("MQTT connect failed: %s", err)
-            return False
+            result = False
+
+        # Always start the heartbeat monitor
+        self._start_heartbeat()
+
+        if not result:
+            # Start reconnecting in the background
+            _LOGGER.info("Will retry MQTT connection in background...")
+            self._start_reconnect_loop()
+
+        return result
 
     def _build_connection(self) -> mqtt.Connection:
         """Build the MQTT connection object."""
@@ -103,6 +131,7 @@ class MasterbuiltCoordinator:
 
         self._connection.connect().result(timeout=15)
         self._connected = True
+        self._last_message_time = time.monotonic()
         device_id = self._cert_info["device_id"]
         _LOGGER.info("MQTT connected as %s", device_id)
 
@@ -118,18 +147,34 @@ class MasterbuiltCoordinator:
 
         return True
 
+    def _disconnect_existing(self) -> None:
+        """Disconnect existing MQTT connection if any (runs in executor)."""
+        if self._connection:
+            try:
+                self._connection.disconnect().result(timeout=5)
+            except Exception:
+                pass
+            self._connection = None
+            self._connected = False
+
     def _on_connection_interrupted(self, connection, error, **kwargs) -> None:
         """Handle MQTT connection loss."""
+        was_connected = self._connected
         self._connected = False
         if self._shutting_down:
             return
-        _LOGGER.warning("MQTT connection interrupted: %s. Will reconnect...", error)
-        # awsiotsdk handles reconnection automatically via the SDK's
-        # built-in reconnect logic. We just need to re-subscribe on resume.
+        _LOGGER.warning("MQTT connection interrupted: %s", error)
+
+        if was_connected:
+            # Mark entities unavailable immediately
+            self.hass.loop.call_soon_threadsafe(
+                self._set_entities_available, False
+            )
 
     def _on_connection_resumed(self, connection, return_code, session_present, **kwargs) -> None:
         """Handle MQTT connection restored."""
         self._connected = True
+        self._last_message_time = time.monotonic()
         _LOGGER.info("MQTT connection resumed (session_present=%s)", session_present)
 
         if not session_present:
@@ -191,8 +236,17 @@ class MasterbuiltCoordinator:
             if not isinstance(reported, dict) or "code" in reported:
                 return
 
+            # Update timestamps
+            self._last_message_time = time.monotonic()
+
             # Update stored state
             self.device_state[thing_name] = reported
+
+            # Mark entities available now that we have fresh data
+            if not self._entities_available:
+                self.hass.loop.call_soon_threadsafe(
+                    self._set_entities_available, True
+                )
 
             # Dispatch update to HA (thread-safe)
             self.hass.loop.call_soon_threadsafe(
@@ -204,6 +258,21 @@ class MasterbuiltCoordinator:
 
         except Exception as err:
             _LOGGER.error("Shadow message error: %s", err)
+
+    def _set_entities_available(self, available: bool) -> None:
+        """Update entity availability and dispatch signal."""
+        if self._entities_available == available:
+            return
+        self._entities_available = available
+        _LOGGER.info(
+            "Entity availability changed: %s",
+            "available" if available else "unavailable",
+        )
+        async_dispatcher_send(
+            self.hass,
+            SIGNAL_CONNECTION_STATE,
+            available,
+        )
 
     def set_desired_state(self, thing_name: str, desired: dict[str, Any]) -> bool:
         """Publish desired state to control the grill."""
@@ -226,9 +295,93 @@ class MasterbuiltCoordinator:
             _LOGGER.error("Failed to set desired state: %s", err)
             return False
 
+    # --- Background tasks ---
+
+    def _start_heartbeat(self) -> None:
+        """Start the heartbeat monitor that detects stale connections."""
+        if self._heartbeat_task and not self._heartbeat_task.done():
+            return
+        self._heartbeat_task = self.hass.async_create_background_task(
+            self._heartbeat_loop(),
+            f"{DOMAIN}_heartbeat",
+        )
+
+    async def _heartbeat_loop(self) -> None:
+        """Periodically check if we're still receiving MQTT messages."""
+        while not self._shutting_down:
+            await asyncio.sleep(_HEARTBEAT_INTERVAL)
+
+            if self._shutting_down:
+                break
+
+            if not self._entities_available:
+                # Already marked unavailable, reconnect loop handles recovery
+                continue
+
+            # Check if data is stale
+            if self._last_message_time > 0:
+                age = time.monotonic() - self._last_message_time
+                if age > _STALENESS_TIMEOUT:
+                    _LOGGER.warning(
+                        "No MQTT messages for %.0fs — marking entities unavailable "
+                        "and triggering reconnect",
+                        age,
+                    )
+                    self._set_entities_available(False)
+                    self._connected = False
+                    self._start_reconnect_loop()
+
+    def _start_reconnect_loop(self) -> None:
+        """Start the reconnection background task if not already running."""
+        if self._reconnect_task and not self._reconnect_task.done():
+            return
+        self._reconnect_task = self.hass.async_create_background_task(
+            self._reconnect_loop(),
+            f"{DOMAIN}_reconnect",
+        )
+
+    async def _reconnect_loop(self) -> None:
+        """Repeatedly attempt to reconnect with exponential backoff."""
+        delay = _RECONNECT_BASE_DELAY
+        attempt = 0
+
+        while not self._shutting_down:
+            attempt += 1
+            _LOGGER.info(
+                "MQTT reconnect attempt %d (waiting %.0fs)...", attempt, delay
+            )
+            await asyncio.sleep(delay)
+
+            if self._shutting_down:
+                break
+
+            try:
+                # Tear down old connection and build a fresh one
+                await self.hass.async_add_executor_job(self._disconnect_existing)
+                success = await self.hass.async_add_executor_job(self._connect)
+                if success:
+                    _LOGGER.info("MQTT reconnected on attempt %d", attempt)
+                    self._set_entities_available(True)
+                    return  # Success — exit the loop
+            except Exception as err:
+                _LOGGER.debug("Reconnect attempt %d failed: %s", attempt, err)
+
+            # Exponential backoff with cap
+            delay = min(delay * 2, _RECONNECT_MAX_DELAY)
+
     async def async_disconnect(self) -> None:
         """Disconnect from MQTT."""
         self._shutting_down = True
+
+        # Cancel background tasks
+        for task in (self._heartbeat_task, self._reconnect_task):
+            if task and not task.done():
+                task.cancel()
+                try:
+                    await task
+                except asyncio.CancelledError:
+                    pass
+
         if self._connection and self._connected:
             try:
                 await self.hass.async_add_executor_job(
