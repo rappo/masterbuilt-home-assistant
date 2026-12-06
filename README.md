@@ -196,4 +196,4 @@ Built by [rappo](https://github.com/rappo) with Claude (Anthropic): APK analysis
 
 ## License
 
-Provided as-is for personal use, at your own risk.
+[MIT](LICENSE). Use at your own risk: this talks to a live grill through an unofficial API.
