@@ -1,13 +1,17 @@
 {
   "domain": "masterbuilt",
   "name": "Masterbuilt Gravity Series",
-  "codeowners": ["@rappo"],
+  "codeowners": [
+    "@rappo"
+  ],
   "config_flow": true,
   "documentation": "https://github.com/rappo/masterbuilt",
+  "integration_type": "hub",
   "iot_class": "cloud_push",
+  "issue_tracker": "https://github.com/rappo/masterbuilt/issues",
   "requirements": [
     "boto3>=1.35",
     "awsiotsdk>=1.22"
   ],
-  "version": "1.0.0"
+  "version": "1.1.0"
 }

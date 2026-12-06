@@ -36,6 +36,7 @@ class Shadow:
     thing_name: str
     reported: dict[str, Any] | None   # None: an error document (get/rejected) or no state
     report_age: float | None          # s between the grill's newest report and the document
+    desired: dict[str, Any] | None = None  # what was last asked of the grill (overrides live here)
 
 
 def _timestamps(node: Any):
@@ -60,13 +61,15 @@ def parse_shadow(topic: str, doc: dict[str, Any]) -> Shadow:
     """
     thing_name = topic.split("/")[2]
     body = doc.get("current", doc)
-    reported = (body.get("state") or {}).get("reported")
+    state = body.get("state") or {}
+    reported = state.get("reported")
+    desired = state.get("desired") if isinstance(state.get("desired"), dict) else {}
     if not isinstance(reported, dict) or "code" in doc:
         return Shadow(thing_name, None, None)
     stamps = list(_timestamps((body.get("metadata") or {}).get("reported")))
     sent = doc.get("timestamp")
     age = max(0.0, sent - max(stamps)) if stamps and isinstance(sent, (int, float)) else None
-    return Shadow(thing_name, reported, age)
+    return Shadow(thing_name, reported, age, desired)
 
 
 def grill_is_fresh(shadow: Shadow, topic: str) -> bool:

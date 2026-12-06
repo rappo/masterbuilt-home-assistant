@@ -31,32 +31,50 @@ ERRORS: dict[int, str] = {
 }
 
 
-def heat_target(reported: dict[str, Any]) -> float | None:
-    """The chamber setpoint, from the first heat source with a target."""
+def heat_source(reported: dict[str, Any]) -> tuple[str | None, dict[str, Any]]:
+    """The active heat source as (key, values): the first of t2, t1, t3, t4 that is
+    heating or has a target. Gravity grills use t2; (None, {}) when none is active.
+    """
     heat = reported.get("heat") or {}
     for key in ("t2", "t1", "t3", "t4"):
         source = heat.get(key)
-        if isinstance(source, dict) and source.get("trgt"):
-            return source["trgt"]
-    return None
+        if isinstance(source, dict) and (source.get("heating") or source.get("trgt")):
+            return key, source
+    return None, {}
 
 
-def at_temperature(current: float | None, target: float | None, fahrenheit: bool = True) -> bool:
+def heat_target(reported: dict[str, Any]) -> float | None:
+    """The chamber setpoint, or None when no heat source has one."""
+    return heat_source(reported)[1].get("trgt") or None
+
+
+def at_temperature(current: float | None, target: float | None, fahrenheit_unit: bool = True) -> bool:
     """Whether current is within the app's margin of a set target (no target: False)."""
     if current is None or not target:
         return False
-    margin = AT_TEMP_MARGIN_F if fahrenheit else AT_TEMP_MARGIN_C
+    margin = AT_TEMP_MARGIN_F if fahrenheit_unit else AT_TEMP_MARGIN_C
     return current >= target - margin
 
 
-def _fahrenheit(reported: dict[str, Any]) -> bool:
+def fahrenheit(reported: dict[str, Any]) -> bool:
+    """Whether the grill displays Fahrenheit (it reports fah=false for Celsius)."""
     return reported.get("fah", True) is not False
+
+
+def degrees(delta_f: float, fahrenheit_unit: bool) -> float:
+    """A temperature difference given in °F, in the grill's unit."""
+    return delta_f if fahrenheit_unit else delta_f * 5 / 9
+
+
+def to_unit(temp_f: float, fahrenheit_unit: bool) -> int:
+    """A temperature given in °F, in the grill's unit, rounded to whole degrees."""
+    return round(temp_f if fahrenheit_unit else (temp_f - 32) * 5 / 9)
 
 
 def grill_at_temperature(reported: dict[str, Any]) -> bool:
     if not reported.get("pwrOn"):
         return False
-    return at_temperature(reported.get("mainTemp"), heat_target(reported), _fahrenheit(reported))
+    return at_temperature(reported.get("mainTemp"), heat_target(reported), fahrenheit(reported))
 
 
 def probe(reported: dict[str, Any], n: int) -> dict[str, Any] | None:
@@ -70,7 +88,7 @@ def probe_at_temperature(reported: dict[str, Any], n: int) -> bool | None:
     p = probe(reported, n)
     if p is None:
         return None
-    return at_temperature(p.get("temp"), p.get("trgt"), _fahrenheit(reported))
+    return at_temperature(p.get("temp"), p.get("trgt"), fahrenheit(reported))
 
 
 def active_errors(reported: dict[str, Any]) -> list[int]:

@@ -74,6 +74,19 @@ def _compute_hkdf(ikm: bytes, salt: bytes) -> bytes:
     return hmac.new(prk, info_bits_update, hashlib.sha256).digest()[:16]
 
 
+_DAYS = ("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")
+_MONTHS = ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
+
+
+def cognito_timestamp(now: datetime) -> str:
+    """Cognito's TIMESTAMP, e.g. "Sun Dec 6 19:03:17 UTC 2026": English names, day not zero-padded.
+
+    Built by hand: strftime's %a/%b follow the process locale and %-d is not portable.
+    """
+    now = now.astimezone(timezone.utc)
+    return f"{_DAYS[now.weekday()]} {_MONTHS[now.month - 1]} {now.day} {now:%H:%M:%S} UTC {now.year}"
+
+
 def _calculate_u(big_a: int, big_b: int) -> int:
     """Calculate u = H(A | B)."""
     u_hex = _hex_hash(_pad_hex(big_a) + _pad_hex(big_b))
@@ -137,6 +150,8 @@ class CognitoSRPAuth:
         secret_block_b64 = challenge_params["SECRET_BLOCK"]
 
         big_b = _hex_to_long(srp_b_hex)
+        if big_b % _N == 0:
+            raise ValueError("SRP: server sent an invalid B value")
         salt = _hex_to_long(salt_hex)
 
         # Compute u
@@ -166,8 +181,7 @@ class CognitoSRPAuth:
         )
 
         # Compute signature
-        now = datetime.now(timezone.utc)
-        timestamp = now.strftime("%a %b %-d %H:%M:%S UTC %Y")
+        timestamp = cognito_timestamp(datetime.now(timezone.utc))
 
         secret_block = base64.b64decode(secret_block_b64)
 

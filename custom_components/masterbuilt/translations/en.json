@@ -1,0 +1,31 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Masterbuilt account",
+        "description": "Sign in with the email and password you use in the Masterbuilt app.",
+        "data": {
+          "email": "Email",
+          "password": "Password"
+        }
+      },
+      "reauth_confirm": {
+        "title": "Sign in again",
+        "description": "Masterbuilt rejected the saved password for {email}. Enter the current one.",
+        "data": {
+          "password": "Password"
+        }
+      }
+    },
+    "error": {
+      "invalid_auth": "Invalid email or password",
+      "cannot_connect": "Cannot connect to Masterbuilt servers",
+      "unknown": "An unexpected error occurred"
+    },
+    "abort": {
+      "already_configured": "This account is already configured",
+      "no_devices": "No grills are paired to this account. Pair one in the Masterbuilt app first.",
+      "reauth_successful": "Signed in again"
+    }
+  }
+}

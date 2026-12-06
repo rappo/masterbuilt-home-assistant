@@ -1,15 +1,10 @@
 """Unit tests for custom_components/masterbuilt/readings.py (stdlib only)."""
 
-import importlib.util
-import sys
 import unittest
-from pathlib import Path
 
-_SPEC = importlib.util.spec_from_file_location(
-    "readings", Path(__file__).parents[1] / "custom_components/masterbuilt/readings.py")
-rd = importlib.util.module_from_spec(_SPEC)
-sys.modules["readings"] = rd
-_SPEC.loader.exec_module(rd)
+from _load import load
+
+rd = load("readings")
 
 
 def shadow(**over):
@@ -52,6 +47,28 @@ class AtTemperatureTest(unittest.TestCase):
 
     def test_probe_without_target_is_false(self):
         self.assertFalse(rd.probe_at_temperature(shadow(probes={"p1": {"temp": 180, "trgt": 0}}), 1))
+
+
+class HeatAndUnitsTest(unittest.TestCase):
+    def test_active_source_is_the_one_heating_or_with_a_target(self):
+        self.assertEqual(rd.heat_source(shadow())[0], "t2")
+        self.assertEqual(rd.heat_source({"heat": {"t2": {}, "t1": {"heating": True}}})[0], "t1")
+        self.assertEqual(rd.heat_source({"heat": {}}), (None, {}))
+
+    def test_heat_target_is_none_without_a_setpoint(self):
+        self.assertIsNone(rd.heat_target({"heat": {"t2": {"heating": True, "trgt": 0}}}))
+
+    def test_fahrenheit_unless_the_grill_says_otherwise(self):
+        self.assertTrue(rd.fahrenheit({}))
+        self.assertTrue(rd.fahrenheit({"fah": True}))
+        self.assertFalse(rd.fahrenheit({"fah": False}))
+
+    def test_thresholds_and_ranges_convert_to_celsius(self):
+        self.assertEqual(rd.degrees(9, True), 9)
+        self.assertEqual(rd.degrees(9, False), 5)
+        self.assertEqual(rd.to_unit(212, False), 100)
+        self.assertEqual(rd.to_unit(700, False), 371)
+        self.assertEqual(rd.to_unit(700, True), 700)
 
 
 class ErrorsTest(unittest.TestCase):

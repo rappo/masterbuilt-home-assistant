@@ -7,66 +7,62 @@ from pathlib import Path
 
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
+from homeassistant.exceptions import ConfigEntryAuthFailed, ConfigEntryNotReady
 
+from . import storage
 from .const import CONF_EMAIL, CONF_PASSWORD, DOMAIN, PLATFORMS
 from .coordinator import MasterbuiltCoordinator
-from .masterbuilt_api import MasterbuiltAPI
+from .masterbuilt_api import MasterbuiltAPI, MasterbuiltAuthError, MasterbuiltError
 
 _LOGGER = logging.getLogger(__name__)
 
-type MasterbuiltConfigEntry = ConfigEntry
+type MasterbuiltConfigEntry = ConfigEntry[MasterbuiltCoordinator]
+
+
+def _prepare_entry_dir(root: Path, entry_dir: Path) -> None:
+    """Give the entry its own folder, taking over the pre-2026-12-06 shared files once."""
+    if storage.migrate_legacy(root, entry_dir):
+        _LOGGER.info("Moved the stored certificate into this entry's own folder")
+    storage.secure_dir(entry_dir)
 
 
 async def async_setup_entry(hass: HomeAssistant, entry: MasterbuiltConfigEntry) -> bool:
-    """Set up Masterbuilt from a config entry."""
-    email = entry.data[CONF_EMAIL]
-    password = entry.data[CONF_PASSWORD]
-    storage_dir = Path(hass.config.path(f".storage/{DOMAIN}"))
+    """Set up Masterbuilt from a config entry.
 
-    api = MasterbuiltAPI(email, password, storage_dir)
+    A rejected password starts Home Assistant's reauth flow; anything else that
+    fails (cloud unreachable, policy not attached) is retried by Home Assistant
+    with backoff instead of leaving the integration dead until a manual reload.
+    """
+    root = Path(hass.config.path(".storage", DOMAIN))
+    entry_dir = root / entry.entry_id
+    await hass.async_add_executor_job(_prepare_entry_dir, root, entry_dir)
 
-    # Authenticate and discover devices
-    auth_ok = await hass.async_add_executor_job(api.authenticate)
-    if not auth_ok:
-        _LOGGER.error("Failed to authenticate with Masterbuilt")
-        return False
+    api = MasterbuiltAPI(entry.data[CONF_EMAIL], entry.data[CONF_PASSWORD], entry_dir)
+    try:
+        devices = await hass.async_add_executor_job(api.get_devices)
+        if not devices:
+            raise ConfigEntryNotReady("No grills are paired to this Masterbuilt account")
+        cert_info = await hass.async_add_executor_job(api.ensure_certificate, devices)
+    except MasterbuiltAuthError as err:
+        raise ConfigEntryAuthFailed(str(err)) from err
+    except MasterbuiltError as err:
+        raise ConfigEntryNotReady(str(err)) from err
 
-    devices = await hass.async_add_executor_job(api.get_devices)
-    if not devices:
-        _LOGGER.error("No devices found")
-        return False
-
-    # Provision IoT certificate
-    cert_info = await hass.async_add_executor_job(api.provision_certificate)
-    if not cert_info:
-        _LOGGER.error("Failed to provision IoT certificate")
-        return False
-
-    # Create coordinator and connect (won't fail if grill is offline —
-    # the coordinator's reconnect loop handles recovery in background)
-    coordinator = MasterbuiltCoordinator(hass, cert_info, devices)
+    # Connecting never fails setup: an unreachable broker is retried in the background
+    coordinator = MasterbuiltCoordinator(hass, entry.entry_id, cert_info, devices)
     await coordinator.async_connect()
-
-    # Store for platforms to access
-    hass.data.setdefault(DOMAIN, {})
-    hass.data[DOMAIN][entry.entry_id] = {
-        "coordinator": coordinator,
-        "api": api,
-    }
-
-    # Set up entity platforms
-    await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
-
+    entry.runtime_data = coordinator
+    try:
+        await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
+    except Exception:
+        await coordinator.async_disconnect()
+        raise
     return True
 
 
 async def async_unload_entry(hass: HomeAssistant, entry: MasterbuiltConfigEntry) -> bool:
     """Unload a config entry."""
     unload_ok = await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
-
     if unload_ok:
-        data = hass.data[DOMAIN].pop(entry.entry_id)
-        coordinator: MasterbuiltCoordinator = data["coordinator"]
-        await coordinator.async_disconnect()
-
+        await entry.runtime_data.async_disconnect()
     return unload_ok

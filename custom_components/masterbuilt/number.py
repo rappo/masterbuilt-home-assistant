@@ -1,256 +1,93 @@
-"""Number platform for Masterbuilt integration — target temperature controls."""
+"""Number platform: grill and probe target temperatures."""
 
 from __future__ import annotations
 
-import logging
 from typing import Any
 
 from homeassistant.components.number import NumberDeviceClass, NumberEntity, NumberMode
-from homeassistant.config_entries import ConfigEntry
-from homeassistant.const import UnitOfTemperature
-from homeassistant.core import HomeAssistant, callback
-from homeassistant.helpers.dispatcher import async_dispatcher_connect
-from homeassistant.helpers.entity import DeviceInfo
+from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
-from .const import DOMAIN
-from .coordinator import SIGNAL_CONNECTION_STATE, SIGNAL_DEVICE_UPDATE, MasterbuiltCoordinator
+from . import MasterbuiltConfigEntry, readings
+from .entity import MasterbuiltEntity, temperature_unit
 
-_LOGGER = logging.getLogger(__name__)
-
-MAX_PROBES = 4
+# Ranges in °F, converted when the grill is set to Celsius
+GRILL_RANGE_F = (150, 700)
+PROBE_RANGE_F = (100, 400)
 
 
 async def async_setup_entry(
     hass: HomeAssistant,
-    entry: ConfigEntry,
+    entry: MasterbuiltConfigEntry,
     async_add_entities: AddEntitiesCallback,
 ) -> None:
-    """Set up Masterbuilt number controls."""
-    data = hass.data[DOMAIN][entry.entry_id]
-    coordinator: MasterbuiltCoordinator = data["coordinator"]
-
+    """Set up Masterbuilt target-temperature controls."""
+    coordinator = entry.runtime_data
     entities: list[NumberEntity] = []
-
-    for thing_name, device in coordinator.devices.items():
-        name = device.get("givenName", "Smoker")
-        mac = device["macAddress"]
-
-        # Grill target temperature
-        entities.append(
-            MasterbuiltTargetTemp(
-                coordinator, thing_name, mac, name,
-                key="heat_target",
-                label="Target Temperature",
-                min_value=150,
-                max_value=700,
-                step=5,
-            )
-        )
-
-        # Probe targets (1-4)
-        for i in range(1, MAX_PROBES + 1):
-            entities.append(
-                MasterbuiltProbeTarget(
-                    coordinator, thing_name, mac, name,
-                    probe_num=i,
-                )
-            )
-
+    for device in coordinator.devices.values():
+        entities.append(GrillTarget(coordinator, device))
+        entities += [ProbeTarget(coordinator, device, n) for n in range(1, 5)]
     async_add_entities(entities)
 
 
-class MasterbuiltTargetTemp(NumberEntity):
-    """Number control for grill target temperature."""
+class TargetNumber(MasterbuiltEntity, NumberEntity):
+    """A target temperature. The shown value always comes from the grill's report."""
 
-    _attr_has_entity_name = True
-    _attr_should_poll = False
     _attr_device_class = NumberDeviceClass.TEMPERATURE
-    _attr_native_unit_of_measurement = UnitOfTemperature.FAHRENHEIT
     _attr_mode = NumberMode.BOX
+    _range_f: tuple[int, int]
+
+    def _set_unit(self, state: dict[str, Any]) -> None:
+        fah = readings.fahrenheit(state)
+        self._attr_native_unit_of_measurement = temperature_unit(state)
+        self._attr_native_min_value = readings.to_unit(self._range_f[0], fah)
+        self._attr_native_max_value = readings.to_unit(self._range_f[1], fah)
+
+
+class GrillTarget(TargetNumber):
+    """Chamber setpoint."""
+
     _attr_icon = "mdi:thermometer"
+    _attr_native_step = 5
+    _range_f = GRILL_RANGE_F
 
-    def __init__(
-        self,
-        coordinator: MasterbuiltCoordinator,
-        thing_name: str,
-        mac: str,
-        device_name: str,
-        key: str,
-        label: str,
-        min_value: float,
-        max_value: float,
-        step: float,
-    ) -> None:
-        """Initialize the number control."""
-        self._coordinator = coordinator
-        self._thing_name = thing_name
-        self._key = key
-        self._attr_name = label
-        self._attr_unique_id = f"{mac}_{key}_control"
-        self._attr_native_min_value = min_value
-        self._attr_native_max_value = max_value
-        self._attr_native_step = step
-        self._heat_key: str | None = None  # Track which heat source is active (t1-t4)
-        self._attr_device_info = DeviceInfo(
-            identifiers={(DOMAIN, mac)},
-            name=device_name,
-            manufacturer="Masterbuilt",
-            model="Gravity Series",
-        )
-
-    async def async_added_to_hass(self) -> None:
-        """Subscribe to dispatcher signals."""
-        self.async_on_remove(
-            async_dispatcher_connect(
-                self.hass,
-                f"{SIGNAL_DEVICE_UPDATE}_{self._thing_name}",
-                self._handle_update,
-            )
-        )
-        self.async_on_remove(
-            async_dispatcher_connect(
-                self.hass,
-                SIGNAL_CONNECTION_STATE,
-                self._handle_connection_state,
-            )
-        )
-        if not self._coordinator.entities_available:
-            self._attr_available = False
-        state = self._coordinator.device_state.get(self._thing_name, {})
-        if state and self._coordinator.entities_available:
-            self._update_from_state(state)
-
-    @callback
-    def _handle_connection_state(self, available: bool) -> None:
-        """Handle MQTT connection state change."""
-        if not available:
-            self._attr_available = False
-            self.async_write_ha_state()
-
-    @callback
-    def _handle_update(self, state: dict[str, Any]) -> None:
-        """Handle state update."""
-        self._attr_available = True
-        self._update_from_state(state)
-        self.async_write_ha_state()
+    def __init__(self, coordinator, device):
+        super().__init__(coordinator, device, "heat_target_control", "Target Temperature")
+        self._heat_key = "t2"
 
     def _update_from_state(self, state: dict[str, Any]) -> None:
-        """Extract current target from state."""
-        heat = state.get("heat", {})
-        for key in ["t2", "t1", "t3", "t4"]:
-            source = heat.get(key)
-            if isinstance(source, dict) and (source.get("heating") or source.get("trgt")):
-                self._heat_key = key
-                self._attr_native_value = source.get("trgt")
-                # Use device-reported min/max if available
-                if source.get("min"):
-                    self._attr_native_min_value = source["min"]
-                if source.get("max"):
-                    self._attr_native_max_value = source["max"]
-                break
-
-        if state.get("fah") is False:
-            self._attr_native_unit_of_measurement = UnitOfTemperature.CELSIUS
+        self._set_unit(state)
+        key, source = readings.heat_source(state)
+        if key:
+            self._heat_key = key
+        self._attr_native_value = source.get("trgt")
+        # The grill's own limits win where it reports them
+        if source.get("min"):
+            self._attr_native_min_value = source["min"]
+        if source.get("max"):
+            self._attr_native_max_value = source["max"]
 
     async def async_set_native_value(self, value: float) -> None:
-        """Set target temperature on the grill."""
-        heat_key = self._heat_key or "t2"
-        await self.hass.async_add_executor_job(
-            self._coordinator.set_desired_state,
-            self._thing_name,
-            {"heat": {heat_key: {"trgt": int(value)}}},
-        )
+        await self._async_write({"heat": {self._heat_key: {"trgt": int(value)}}}, "the grill target")
 
 
-class MasterbuiltProbeTarget(NumberEntity):
-    """Number control for probe target temperature."""
+class ProbeTarget(TargetNumber):
+    """One probe's target; unavailable while that probe is unplugged."""
 
-    _attr_has_entity_name = True
-    _attr_should_poll = False
-    _attr_device_class = NumberDeviceClass.TEMPERATURE
-    _attr_native_unit_of_measurement = UnitOfTemperature.FAHRENHEIT
-    _attr_mode = NumberMode.BOX
     _attr_icon = "mdi:thermometer-probe"
-    _attr_native_min_value = 100
-    _attr_native_max_value = 400
     _attr_native_step = 1
+    _range_f = PROBE_RANGE_F
 
-    def __init__(
-        self,
-        coordinator: MasterbuiltCoordinator,
-        thing_name: str,
-        mac: str,
-        device_name: str,
-        probe_num: int,
-    ) -> None:
-        """Initialize the probe target control."""
-        self._coordinator = coordinator
-        self._thing_name = thing_name
+    def __init__(self, coordinator, device, probe_num: int):
+        super().__init__(coordinator, device, f"probe_{probe_num}_target_control", f"Probe {probe_num} Target")
         self._probe_num = probe_num
-        self._attr_name = f"Probe {probe_num} Target"
-        self._attr_unique_id = f"{mac}_probe_{probe_num}_target_control"
-        self._attr_device_info = DeviceInfo(
-            identifiers={(DOMAIN, mac)},
-            name=device_name,
-            manufacturer="Masterbuilt",
-            model="Gravity Series",
-        )
-
-    async def async_added_to_hass(self) -> None:
-        """Subscribe to dispatcher signals."""
-        self.async_on_remove(
-            async_dispatcher_connect(
-                self.hass,
-                f"{SIGNAL_DEVICE_UPDATE}_{self._thing_name}",
-                self._handle_update,
-            )
-        )
-        self.async_on_remove(
-            async_dispatcher_connect(
-                self.hass,
-                SIGNAL_CONNECTION_STATE,
-                self._handle_connection_state,
-            )
-        )
-        if not self._coordinator.entities_available:
-            self._attr_available = False
-        state = self._coordinator.device_state.get(self._thing_name, {})
-        if state and self._coordinator.entities_available:
-            self._update_from_state(state)
-
-    @callback
-    def _handle_connection_state(self, available: bool) -> None:
-        """Handle MQTT connection state change."""
-        if not available:
-            self._attr_available = False
-            self.async_write_ha_state()
-
-    @callback
-    def _handle_update(self, state: dict[str, Any]) -> None:
-        """Handle state update."""
-        self._attr_available = True
-        self._update_from_state(state)
-        self.async_write_ha_state()
 
     def _update_from_state(self, state: dict[str, Any]) -> None:
-        """Extract probe target from state."""
-        probes = state.get("probes", {})
-        probe = probes.get(f"p{self._probe_num}")
-        if probe is not None:
-            self._attr_native_value = probe.get("trgt")
-            self._attr_available = True
-        else:
-            self._attr_native_value = None
-            self._attr_available = False
-
-        if state.get("fah") is False:
-            self._attr_native_unit_of_measurement = UnitOfTemperature.CELSIUS
+        self._set_unit(state)
+        probe = readings.probe(state, self._probe_num)
+        self._attr_available = probe is not None
+        self._attr_native_value = probe.get("trgt") if probe else None
 
     async def async_set_native_value(self, value: float) -> None:
-        """Set probe target temperature."""
-        await self.hass.async_add_executor_job(
-            self._coordinator.set_desired_state,
-            self._thing_name,
-            {"probes": {f"p{self._probe_num}": {"trgt": int(value)}}},
-        )
+        await self._async_write({"probes": {f"p{self._probe_num}": {"trgt": int(value)}}},
+                                f"the probe {self._probe_num} target")

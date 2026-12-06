@@ -1,18 +1,12 @@
 """Unit tests for custom_components/masterbuilt/liveness.py (stdlib only: python3 -m unittest)."""
 
-import importlib.util
-import sys
 import unittest
-from pathlib import Path
 
-# Loaded by path: importing the package would pull in Home Assistant.
-_SPEC = importlib.util.spec_from_file_location(
-    "liveness", Path(__file__).parents[1] / "custom_components/masterbuilt/liveness.py")
-lv = importlib.util.module_from_spec(_SPEC)
-sys.modules["liveness"] = lv  # dataclasses resolve annotations through it
-_SPEC.loader.exec_module(lv)
+from _load import load
 
-THING = "0123456789abcdef0123456789abcdef"
+lv = load("liveness")
+
+THING = "0123456789abcdef0123456789abcdef"  # made up
 GET = f"$aws/things/{THING}/shadow/get/accepted"
 DOCS = f"$aws/things/{THING}/shadow/update/documents"
 REJECTED = f"$aws/things/{THING}/shadow/get/rejected"
@@ -48,6 +42,12 @@ class ParseShadowTest(unittest.TestCase):
     def test_rejected_has_no_state(self):
         s = lv.parse_shadow(REJECTED, {"code": 404, "message": "No shadow exists", "timestamp": SENT})
         self.assertIsNone(s.reported)
+
+    def test_desired_state_is_carried(self):
+        doc = shadow_doc(1)
+        doc["state"]["desired"] = {"doorOpn": False}
+        self.assertEqual(lv.parse_shadow(GET, doc).desired, {"doorOpn": False})
+        self.assertEqual(lv.parse_shadow(GET, shadow_doc(1)).desired, {})
 
     def test_missing_metadata_gives_no_age(self):
         doc = shadow_doc(1)

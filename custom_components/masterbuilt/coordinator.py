@@ -6,10 +6,8 @@ import asyncio
 import json
 import logging
 import time
-from pathlib import Path
 from typing import Any
 
-import requests
 from awscrt import mqtt
 from awsiot import mqtt_connection_builder
 
@@ -20,9 +18,6 @@ from . import liveness
 from .const import DOMAIN, IOT_ENDPOINT
 
 _LOGGER = logging.getLogger(__name__)
-
-SIGNAL_DEVICE_UPDATE = f"{DOMAIN}_device_update"
-SIGNAL_CONNECTION_STATE = f"{DOMAIN}_connection_state"
 
 # Reconnection settings; the liveness timeouts live in liveness.py
 _RECONNECT_BASE_DELAY = 5       # seconds
@@ -36,11 +31,15 @@ class MasterbuiltCoordinator:
     def __init__(
         self,
         hass: HomeAssistant,
+        entry_id: str,
         cert_info: dict,
         devices: list[dict],
     ) -> None:
         """Initialize the coordinator."""
         self.hass = hass
+        # Signals are per config entry: one account's grill going quiet must
+        # never touch another account's entities.
+        self.signal_connection = f"{DOMAIN}_{entry_id}_connection"
         self._cert_info = cert_info
         self._devices = {d["thing_name"]: d for d in devices}
         self._connection: mqtt.Connection | None = None
@@ -54,6 +53,14 @@ class MasterbuiltCoordinator:
         self.device_state: dict[str, dict[str, Any]] = {
             d["thing_name"]: {} for d in devices
         }
+        # Desired state per device: what was last asked of the grill
+        self.desired_state: dict[str, dict[str, Any]] = {
+            d["thing_name"]: {} for d in devices
+        }
+
+    def signal_update(self, thing_name: str) -> str:
+        """Dispatcher signal carrying one grill's fresh reported state."""
+        return f"{self.signal_connection}_{thing_name}"
 
     @property
     def connected(self) -> bool:
@@ -98,22 +105,13 @@ class MasterbuiltCoordinator:
 
     def _build_connection(self) -> mqtt.Connection:
         """Build the MQTT connection object."""
-        cert_dir = Path(self._cert_info["cert_path"]).parent
-        ca_file = cert_dir / "AmazonRootCA1.pem"
-        if not ca_file.exists():
-            resp = requests.get(
-                "https://www.amazontrust.com/repository/AmazonRootCA1.pem",
-                timeout=10,
-            )
-            ca_file.write_text(resp.text)
-
         device_id = self._cert_info["device_id"]
 
         return mqtt_connection_builder.mtls_from_path(
             endpoint=IOT_ENDPOINT,
             cert_filepath=self._cert_info["cert_path"],
             pri_key_filepath=self._cert_info["key_path"],
-            ca_filepath=str(ca_file),
+            ca_filepath=self._cert_info["ca_path"],
             client_id=device_id,
             clean_session=True,
             keep_alive_secs=30,
@@ -231,6 +229,8 @@ class MasterbuiltCoordinator:
             _LOGGER.debug("Shadow response without state on %s", topic)
             return
         self.device_state[shadow.thing_name] = shadow.reported
+        if shadow.desired is not None:
+            self.desired_state[shadow.thing_name] = shadow.desired
         if not fresh:
             _LOGGER.debug(
                 "Shadow for %s is %ss old; grill is off",
@@ -239,11 +239,7 @@ class MasterbuiltCoordinator:
             )
             return
         self._set_entities_available(True)
-        async_dispatcher_send(
-            self.hass,
-            f"{SIGNAL_DEVICE_UPDATE}_{shadow.thing_name}",
-            shadow.reported,
-        )
+        async_dispatcher_send(self.hass, self.signal_update(shadow.thing_name), shadow.reported)
 
     def _set_entities_available(self, available: bool) -> None:
         """Update entity availability and dispatch signal."""
@@ -254,11 +250,7 @@ class MasterbuiltCoordinator:
             "Entity availability changed: %s",
             "available" if available else "unavailable",
         )
-        async_dispatcher_send(
-            self.hass,
-            SIGNAL_CONNECTION_STATE,
-            available,
-        )
+        async_dispatcher_send(self.hass, self.signal_connection, available)
 
     def set_desired_state(self, thing_name: str, desired: dict[str, Any]) -> bool:
         """Publish desired state to control the grill."""
