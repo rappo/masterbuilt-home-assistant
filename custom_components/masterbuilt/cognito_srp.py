@@ -13,7 +13,6 @@ import base64
 import hashlib
 import hmac
 import os
-import re
 from datetime import datetime, timezone
 
 # RFC 5054 SRP parameters (3072-bit group)

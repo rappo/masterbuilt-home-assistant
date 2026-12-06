@@ -9,7 +9,6 @@ import logging
 import time
 import uuid
 from pathlib import Path
-from typing import Any
 
 import boto3
 import requests
@@ -22,7 +21,6 @@ from .const import (
     COGNITO_IDENTITY_POOL_ID,
     COGNITO_REGION,
     COGNITO_USER_POOL_ID,
-    IOT_ENDPOINT,
     IOT_SERVICE_PASSWORD,
     IOT_SERVICE_USERNAME,
     POLICY_API_BASE,
