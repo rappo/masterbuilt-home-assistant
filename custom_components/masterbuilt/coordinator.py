@@ -307,29 +307,59 @@ class MasterbuiltCoordinator:
         )
 
     async def _heartbeat_loop(self) -> None:
-        """Periodically check if we're still receiving MQTT messages."""
+        """Periodically check if we're still receiving MQTT messages.
+
+        Two distinct cases:
+        1. Connected to broker but grill is off (no shadow updates) — just mark
+           entities unavailable. The subscription is still active, so when the
+           grill comes back, we'll get the update instantly. No reconnect needed.
+        2. Broker connection is dead — mark unavailable AND trigger reconnect.
+        """
         while not self._shutting_down:
             await asyncio.sleep(_HEARTBEAT_INTERVAL)
 
             if self._shutting_down:
                 break
 
+            if not self._entities_available and self._connected:
+                # Already marked unavailable but broker is connected —
+                # periodically re-request shadows in case we missed an update
+                try:
+                    for thing_name in self._devices:
+                        await self.hass.async_add_executor_job(
+                            self._request_shadow, thing_name
+                        )
+                except Exception:
+                    pass
+                continue
+
             if not self._entities_available:
-                # Already marked unavailable, reconnect loop handles recovery
+                # Already unavailable and disconnected — reconnect loop handles it
                 continue
 
             # Check if data is stale
             if self._last_message_time > 0:
                 age = time.monotonic() - self._last_message_time
                 if age > _STALENESS_TIMEOUT:
-                    _LOGGER.warning(
-                        "No MQTT messages for %.0fs — marking entities unavailable "
-                        "and triggering reconnect",
-                        age,
-                    )
-                    self._set_entities_available(False)
-                    self._connected = False
-                    self._start_reconnect_loop()
+                    if self._connected:
+                        # Broker connection alive, grill just isn't sending data
+                        _LOGGER.info(
+                            "No shadow updates for %.0fs — grill appears offline. "
+                            "Marking entities unavailable (broker connection OK).",
+                            age,
+                        )
+                        self._set_entities_available(False)
+                        # No reconnect — subscription is active, we'll get
+                        # updates as soon as the grill powers back on
+                    else:
+                        # Broker connection itself is dead
+                        _LOGGER.warning(
+                            "No MQTT messages for %.0fs and connection is down — "
+                            "triggering reconnect.",
+                            age,
+                        )
+                        self._set_entities_available(False)
+                        self._start_reconnect_loop()
 
     def _start_reconnect_loop(self) -> None:
         """Start the reconnection background task if not already running."""
