@@ -12,6 +12,7 @@ import sys
 import time
 import uuid
 import getpass
+import importlib.util
 import jwt as pyjwt
 from datetime import datetime
 from pathlib import Path
@@ -28,26 +29,27 @@ load_dotenv()
 # Constants from APK v1.0.41
 # =============================================================================
 
-COGNITO_REGION = "us-east-2"
-COGNITO_USER_POOL_ID = "us-east-2_91Wt2hzCz"
-COGNITO_APP_CLIENT_ID = "1s3lnige0e77ojajdfn9pnsso4"
-COGNITO_APP_CLIENT_SECRET = "<COGNITO_APP_CLIENT_SECRET: wrapped in const.py>"
-COGNITO_IDENTITY_POOL_ID = "us-east-2:ff94e741-672e-4b13-86a4-78b9e89614bf"
-
-# Shared service account for IoT certificate creation (hardcoded in APK)
-IOT_SERVICE_USERNAME = "<IOT_SERVICE_USERNAME: wrapped in const.py>"
-IOT_SERVICE_PASSWORD = "<IOT_SERVICE_PASSWORD: wrapped in const.py>"
-
-CAS_CLIENT_CREDS = "<CAS_CLIENT_CREDS: wrapped in const.py>"
-CAS_API_BASE = "https://cas.masterbuilt.com"
-POLICY_API_BASE = "http://masterbuiltaws-production.6k9fbw6cvt.us-west-2.elasticbeanstalk.com"
-IOT_ENDPOINT = "a386xm06thrxxr-ats.iot.us-east-2.amazonaws.com"
+# The app's constants live in one place: the integration's const.py (loaded by
+# path, because importing the package would pull in Home Assistant).
+_spec = importlib.util.spec_from_file_location(
+    "mb_const", Path(__file__).parent / "custom_components" / "masterbuilt" / "const.py")
+_const = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(_const)
+COGNITO_REGION = _const.COGNITO_REGION
+COGNITO_USER_POOL_ID = _const.COGNITO_USER_POOL_ID
+COGNITO_APP_CLIENT_ID = _const.COGNITO_APP_CLIENT_ID
+COGNITO_APP_CLIENT_SECRET = _const.COGNITO_APP_CLIENT_SECRET
+COGNITO_IDENTITY_POOL_ID = _const.COGNITO_IDENTITY_POOL_ID
+IOT_SERVICE_USERNAME = _const.IOT_SERVICE_USERNAME
+IOT_SERVICE_PASSWORD = _const.IOT_SERVICE_PASSWORD
+CAS_CLIENT_CREDS = _const.CAS_CLIENT_CREDS
+CAS_API_BASE = _const.CAS_API_BASE
+POLICY_API_BASE = _const.POLICY_API_BASE
+IOT_ENDPOINT = _const.IOT_ENDPOINT
+THING_NAME_SUFFIX = _const.THING_NAME_SUFFIX
 
 CERT_DIR = Path(__file__).parent / "certs"
 DEVICE_ID_FILE = CERT_DIR / "device_id.txt"
-
-# IoT Thing name suffix (hardcoded in APK J1/f.o())
-THING_NAME_SUFFIX = ".Kavry9-vaqsar-wirtok"
 
 
 def mac_to_thing_name(mac: str) -> str:
@@ -64,7 +66,7 @@ def mac_to_thing_name(mac: str) -> str:
 
 def cas_login(email: str, password: str) -> dict:
     """Authenticate via CAS REST API."""
-    print(f"\n🔐 Step 1: CAS Login...")
+    print("\n🔐 Step 1: CAS Login...")
     encoded = base64.b64encode(CAS_CLIENT_CREDS.encode()).decode()
     resp = requests.post(
         f"{CAS_API_BASE}/api/v1/auth/login",
@@ -82,7 +84,7 @@ def cas_login(email: str, password: str) -> dict:
 
 def get_paired_devices(token: str) -> list:
     """Get paired devices."""
-    print(f"\n📱 Step 2: Fetching devices...")
+    print("\n📱 Step 2: Fetching devices...")
     resp = requests.get(
         f"{CAS_API_BASE}/api/v1/paired-device",
         headers={"Authorization": f"Bearer {token}"},
@@ -98,7 +100,7 @@ def get_paired_devices(token: str) -> list:
 
 def get_iot_credentials() -> dict:
     """Authenticate with shared Cognito service account to get IoT credentials."""
-    print(f"\n🔑 Step 3: Authenticating IoT service account...")
+    print("\n🔑 Step 3: Authenticating IoT service account...")
     
     u = Cognito(
         COGNITO_USER_POOL_ID,
@@ -107,7 +109,7 @@ def get_iot_credentials() -> dict:
         username=IOT_SERVICE_USERNAME,
     )
     u.authenticate(password=IOT_SERVICE_PASSWORD)
-    print(f"   ✅ Cognito auth successful (service account)")
+    print("   ✅ Cognito auth successful (service account)")
     
     # Get Identity Pool credentials
     identity_client = boto3.client("cognito-identity", region_name=COGNITO_REGION)
@@ -124,7 +126,7 @@ def get_iot_credentials() -> dict:
         Logins={provider: u.id_token},
     )["Credentials"]
     
-    print(f"   ✅ AWS credentials obtained (authenticated role)")
+    print("   ✅ AWS credentials obtained (authenticated role)")
     print(f"   Identity: {identity_id}")
     
     return {
@@ -138,7 +140,7 @@ def get_iot_credentials() -> dict:
 
 def create_iot_certificate(aws_creds: dict) -> dict:
     """Create an IoT certificate using CreateKeysAndCertificate (what the app uses)."""
-    print(f"\n📜 Step 4: Creating IoT certificate...")
+    print("\n📜 Step 4: Creating IoT certificate...")
     
     CERT_DIR.mkdir(exist_ok=True)
     key_file = CERT_DIR / "private.pem"
@@ -169,7 +171,7 @@ def create_iot_certificate(aws_creds: dict) -> dict:
 
 def attach_policy(cert_arn: str, thing_name: str) -> str:
     """Attach IoT policy via the Masterbuilt policy API. Returns the device_id used."""
-    print(f"\n📎 Step 5: Attaching IoT policy...")
+    print("\n📎 Step 5: Attaching IoT policy...")
     
     CERT_DIR.mkdir(exist_ok=True)
     
@@ -201,7 +203,7 @@ def attach_policy(cert_arn: str, thing_name: str) -> str:
 
 def connect_and_read_shadow(cert_info: dict, thing_name: str, client_id: str):
     """Connect via MQTT certificate auth and read device shadow."""
-    print(f"\n📡 Step 6: Connecting MQTT...")
+    print("\n📡 Step 6: Connecting MQTT...")
     print(f"   Endpoint: {IOT_ENDPOINT}")
     print(f"   ThingName: {thing_name}")
     print(f"   ClientId: {client_id}")
@@ -225,7 +227,7 @@ def connect_and_read_shadow(cert_info: dict, thing_name: str, client_id: str):
     
     connect_future = connection.connect()
     connect_future.result(timeout=15)
-    print(f"   ✅ MQTT Connected!")
+    print("   ✅ MQTT Connected!")
     time.sleep(1)  # Let clean_session complete
     
     received = []
@@ -234,9 +236,9 @@ def connect_and_read_shadow(cert_info: dict, thing_name: str, client_id: str):
         data = json.loads(payload)
         received.append(data)
         if "code" in data and data["code"] == 404:
-            print(f"   ⚠️  Shadow not found (thing may not exist)")
+            print("   ⚠️  Shadow not found (thing may not exist)")
         else:
-            print(f"   📨 Shadow received!")
+            print("   📨 Shadow received!")
     
     # Subscribe
     shadow_get = f"$aws/things/{thing_name}/shadow/get/accepted"
@@ -247,7 +249,7 @@ def connect_and_read_shadow(cert_info: dict, thing_name: str, client_id: str):
         sub_future, _ = connection.subscribe(topic=topic, qos=mqtt.QoS.AT_LEAST_ONCE, callback=on_message)
         sub_future.result(timeout=10)
     
-    print(f"   Requesting shadow...")
+    print("   Requesting shadow...")
     pub_future, _ = connection.publish(
         topic=f"$aws/things/{thing_name}/shadow/get",
         payload="{}",
@@ -260,7 +262,7 @@ def connect_and_read_shadow(cert_info: dict, thing_name: str, client_id: str):
     if received:
         format_shadow(received[0])
         
-        print(f"\n🔴 Watching live updates (Ctrl+C to stop)...")
+        print("\n🔴 Watching live updates (Ctrl+C to stop)...")
         try:
             while True:
                 time.sleep(1)
@@ -270,9 +272,9 @@ def connect_and_read_shadow(cert_info: dict, thing_name: str, client_id: str):
                     format_shadow(shadow)
                 received = received[:1]
         except KeyboardInterrupt:
-            print(f"\n👋 Done.")
+            print("\n👋 Done.")
     else:
-        print(f"   ⚠️  No shadow response. Policy may not cover this thing.")
+        print("   ⚠️  No shadow response. Policy may not cover this thing.")
     
     connection.disconnect().result(timeout=5)
 

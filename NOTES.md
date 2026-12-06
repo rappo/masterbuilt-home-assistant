@@ -15,7 +15,7 @@ Phone App
   ├─ CAS REST API (https://cas.masterbuilt.com) — device mgmt, user profile, sessions
   │   └─ Auth: HTTP Basic (OAuth client creds) + Bearer token
   ├─ Cognito User Pool (us-east-2_91Wt2hzCz) — IoT service account auth
-  │   └─ Shared service account: <IOT_SERVICE_USERNAME: wrapped in const.py>
+  │   └─ Shared service account: <IOT_SERVICE_USERNAME in const.py>
   ├─ Cognito Identity Pool — temporary AWS credentials for cert creation
   │   └─ Auth role: Cognito_CertificateCreatorsIdentityPoolAuth_Role
   ├─ Policy API (Elastic Beanstalk) — attach IoT policy to certificate
@@ -33,8 +33,8 @@ Phone App
    
 2. Service Account Cognito Auth:
    - Pool: us-east-2_91Wt2hzCz (from awsconfiguration.json)
-   - Username: <IOT_SERVICE_USERNAME: wrapped in const.py> (hardcoded in APK)
-   - Password: <IOT_SERVICE_PASSWORD: wrapped in const.py> (hardcoded in APK)
+   - Username: <IOT_SERVICE_USERNAME in const.py> (hardcoded in APK)
+   - Password: <IOT_SERVICE_PASSWORD in const.py> (hardcoded in APK)
    - Returns: Cognito ID token
    
 3. AWS Temp Credentials:
@@ -80,7 +80,7 @@ The suffix ".Kavry9-vaqsar-wirtok" is hardcoded in the APK (J1/f.smali).
 
 ### CAS API OAuth Client Credentials
 ```
-Raw: <CAS_CLIENT_CREDS: wrapped in const.py>
+Raw: <CAS_CLIENT_CREDS in const.py>
 Client ID: XB7RVSq2IfoBO7894f6Vb4OVxlml0PIQBx~e
 Client Secret: aMMIKdZV7UPboDjBus1pf4aOkQZT08miQ5PH85gwW0XjDwML
 Usage: Authorization: Basic <base64(raw)>
@@ -88,8 +88,8 @@ Usage: Authorization: Basic <base64(raw)>
 
 ### IoT Service Account (hardcoded in APK g.smali line 247/251)
 ```
-Username: <IOT_SERVICE_USERNAME: wrapped in const.py>
-Password: <IOT_SERVICE_PASSWORD: wrapped in const.py>
+Username: <IOT_SERVICE_USERNAME in const.py>
+Password: <IOT_SERVICE_PASSWORD in const.py>
 Pool: us-east-2_91Wt2hzCz
 ```
 Used by ALL app installs to create IoT certificates. Not a user account.
@@ -106,7 +106,7 @@ Used by ALL app installs to create IoT certificates. Not a user account.
   "CognitoUserPool": {
     "PoolId": "us-east-2_91Wt2hzCz",
     "AppClientId": "1s3lnige0e77ojajdfn9pnsso4",
-    "AppClientSecret": "<COGNITO_APP_CLIENT_SECRET: wrapped in const.py>",
+    "AppClientSecret": "<COGNITO_APP_CLIENT_SECRET in const.py>",
     "Region": "us-east-2"
   }
 }
@@ -256,7 +256,7 @@ Shadow clears `desired` once the grill's `reported` matches.
 - Discovered CAS API uses Basic auth (not direct Cognito from client)
 - First Cognito SRP auth attempt failed — "User does not exist" — because CAS manages users in a DIFFERENT pool (us-east-2_6giGBjgqg) than awsconfiguration.json references
 - CAS JWT `iss` field reveals server-side pool: us-east-2_6giGBjgqg
-- Discovered hardcoded IoT service account in g.smali (<IOT_SERVICE_USERNAME: wrapped in const.py> / <IOT_SERVICE_PASSWORD: wrapped in const.py>)
+- Discovered hardcoded IoT service account in g.smali (<IOT_SERVICE_USERNAME in const.py> / <IOT_SERVICE_PASSWORD in const.py>)
 - Service account authenticates with Cognito User Pool us-east-2_91Wt2hzCz ✅
 - Identity Pool grants authenticated role: Cognito_CertificateCreatorsIdentityPoolAuth_Role
 - CreateKeysAndCertificate succeeds with authenticated credentials ✅

@@ -16,6 +16,7 @@ certs/
 # APK files (large)
 *.apk
 apk_extracted/
+decompiled/
 
 # Logs
 *.log

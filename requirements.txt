@@ -1,5 +1,8 @@
+# For poc.py, the standalone proof of concept (python3 -m venv venv && venv/bin/pip install -r requirements.txt).
+# The integration itself declares its own requirements in custom_components/masterbuilt/manifest.json.
 boto3>=1.35
 pycognito>=2024.12
 PyJWT>=2.9
+python-dotenv>=1.0
 requests>=2.32
 awsiotsdk>=1.22

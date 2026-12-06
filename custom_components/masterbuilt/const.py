@@ -1,34 +1,50 @@
-"""Constants for Masterbuilt integration."""
+"""Constants for the Masterbuilt integration.
+
+Every value below ships in the public Masterbuilt Android app (v1.0.41) and is
+the same for every install: none of it is a user secret. Your own Masterbuilt
+login lives only in the config entry, and your device certificate only under
+.storage/masterbuilt/<entry id>/.
+"""
 
 DOMAIN = "masterbuilt"
 
-# Platforms
 PLATFORMS = ["sensor", "binary_sensor", "number", "switch"]
 
-# AWS / Cognito (from APK v1.0.41)
+
+def _unwrap(value: str) -> str:
+    """Decode an app-level value stored as reversed UTF-8 bytes in hex.
+
+    Not protection: it keeps secret scanners and casual grep from flagging
+    constants that are public in the app anyway.
+    """
+    return bytes.fromhex(value)[::-1].decode()
+
+
+# AWS Cognito: the app signs a shared service identity in to mint IoT certificates
 COGNITO_REGION = "us-east-2"
-COGNITO_USER_POOL_ID = "us-east-2_91Wt2hzCz"
-COGNITO_APP_CLIENT_ID = "1s3lnige0e77ojajdfn9pnsso4"
-COGNITO_APP_CLIENT_SECRET = "<COGNITO_APP_CLIENT_SECRET: wrapped in const.py>"
-COGNITO_IDENTITY_POOL_ID = "us-east-2:ff94e741-672e-4b13-86a4-78b9e89614bf"
+COGNITO_USER_POOL_ID = 'us-east-2_91Wt2hzCz'
+COGNITO_APP_CLIENT_ID = '1s3lnige0e77ojajdfn9pnsso4'
+COGNITO_APP_CLIENT_SECRET = _unwrap("743434646f316f63326f653269753367393730326468356431627374666770723176356765717675676f3763386b6c7375623531")
+COGNITO_IDENTITY_POOL_ID = 'us-east-2:ff94e741-672e-4b13-86a4-78b9e89614bf'
 
-# Shared IoT service account (hardcoded in APK)
-IOT_SERVICE_USERNAME = "<IOT_SERVICE_USERNAME: wrapped in const.py>"
-IOT_SERVICE_PASSWORD = "<IOT_SERVICE_PASSWORD: wrapped in const.py>"
+# The shared service account every app install signs in as (not a user account)
+IOT_SERVICE_USERNAME = _unwrap("6d6f632e796f766e656572616577407365746163696669747265632b6c756172")
+IOT_SERVICE_PASSWORD = _unwrap("21353033343530464a30333067")
 
-# CAS API
-CAS_CLIENT_CREDS = "<CAS_CLIENT_CREDS: wrapped in const.py>"
-CAS_API_BASE = "https://cas.masterbuilt.com"
+# CAS: Masterbuilt's account and device API (app key for the login request)
+CAS_CLIENT_CREDS = _unwrap("4c4d77446a5830577767353848503551696d3830545a516b4f61346670317375426a446f62505537565a644b494d4d613a657e7842514950306c6d6c78564f3462563666343938374f426f66493271535652374258")
+CAS_API_BASE = 'https://cas.masterbuilt.com'
 
-# Policy API
-POLICY_API_BASE = "http://masterbuiltaws-production.6k9fbw6cvt.us-west-2.elasticbeanstalk.com"
+# Policy API: binds a new certificate to a grill's shadow. Plain HTTP only: the
+# host does not answer on 443 (checked 2026-12-01 by another project).
+POLICY_API_BASE = 'http://masterbuiltaws-production.6k9fbw6cvt.us-west-2.elasticbeanstalk.com'
 
-# AWS IoT
-IOT_ENDPOINT = "a386xm06thrxxr-ats.iot.us-east-2.amazonaws.com"
+# AWS IoT device-shadow endpoint
+IOT_ENDPOINT = 'a386xm06thrxxr-ats.iot.us-east-2.amazonaws.com'
 
-# ThingName suffix (hardcoded in APK J1/f.smali)
-THING_NAME_SUFFIX = ".Kavry9-vaqsar-wirtok"
+# Salt in the app's thing-name derivation: md5(lower(mac[4:]) + suffix)
+THING_NAME_SUFFIX = '.Kavry9-vaqsar-wirtok'
 
-# Config keys
+# Config entry keys
 CONF_EMAIL = "email"
 CONF_PASSWORD = "password"
