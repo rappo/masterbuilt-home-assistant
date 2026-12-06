@@ -33,7 +33,7 @@ Custom Home Assistant integration for the **Masterbuilt Gravity Series** smokers
 | **Cooking** | Active cook session |
 | **Heating** | Fire actively heating |
 | **Door** | Door open/closed |
-| **Lid** | Lid open/closed (model-dependent — not all models report this) |
+| **Lid** | Lid open/closed. Off by default: not all models report it (the Gravity 800 does not) |
 | **At Temperature** | Chamber within 5°F (3°C) of its setpoint while powered — the margin the app notifies at |
 | **Probe 1–4 At Temperature** | Probe within the same margin of its target (unavailable when unplugged, off without a target) |
 | **Problem** | On while any controller error is active (see **Error**) |
@@ -42,8 +42,8 @@ Custom Home Assistant integration for the **Masterbuilt Gravity Series** smokers
 | Entity | Description |
 |--------|-------------|
 | **Power** | Turn the smoker on or off — matches Android app power control |
-| **Door Sensor Override** | Force door sensor to "closed" — bypasses faulty hardware |
-| **Lid Sensor Override** | Force lid sensor to "closed" — bypasses faulty hardware |
+| **Door Sensor Override** | Tell the controller the hopper door reads closed, for a failed sensor. **Bypasses a safety interlock**, so off by default; its state is read back from the shadow |
+| **Lid Sensor Override** | The same for the lid (off by default) |
 
 ### Error codes
 The shadow's `errors` field has five slots; slot N holds N while the panel shows **Err N**:
@@ -113,18 +113,17 @@ Known Gravity Series models:
 ## Installation
 
 ### Prerequisites
-- Home Assistant OS or Home Assistant Container
-- A Masterbuilt account with at least one paired grill
-- The Samba share add-on (for manual installation) or HACS
+- Home Assistant 2024.12 or newer
+- A Masterbuilt account with at least one grill paired in the Masterbuilt app
+
+### HACS (custom repository)
+
+1. HACS → ⋮ → **Custom repositories** → add `https://github.com/rappo/masterbuilt` as an **Integration**.
+2. Install **Masterbuilt Gravity Series**, then restart Home Assistant.
 
 ### Manual Installation
 
-1. Copy the `custom_components/masterbuilt` directory to your HA config:
-   ```bash
-   smbclient //YOUR_HA_IP/config -U 'user%password' \
-     -c "mkdir custom_components; mkdir custom_components\masterbuilt; cd custom_components\masterbuilt; prompt OFF; mput *.py *.json"
-   ```
-
+1. Copy the whole `custom_components/masterbuilt` folder (including `translations/` and `AmazonRootCA1.pem`) into `<config>/custom_components/`.
 2. Restart Home Assistant.
 
 3. Go to **Settings → Integrations → Add Integration → Masterbuilt Gravity Series**.
@@ -134,7 +133,7 @@ Known Gravity Series models:
 5. The integration will:
    - Authenticate with the Masterbuilt CAS API
    - Discover your paired grills
-   - Provision an IoT certificate (cached permanently)
+   - Provision an IoT certificate (stored once per account, owner-only, under `.storage/masterbuilt/<entry id>/`)
    - Connect to AWS IoT Core via MQTT
    - Create entities for all discovered grills
 
@@ -177,16 +176,18 @@ Known Gravity Series models:
 3. **Control**: HA entity change → shadow `desired` state publish → grill applies change
 
 ### Resilience
-- **Certificate caching**: IoT certificate is provisioned once and cached permanently in `.storage/masterbuilt/certs/`. Survives HA restarts without needing Cognito re-auth.
-- **Device caching**: Device list is cached locally (24h TTL). If the CAS API is down on restart, falls back to stale cache.
+- **Certificate caching**: the IoT certificate is provisioned once per account and kept in `.storage/masterbuilt/<entry id>/certs/` (folder 0700, key 0600). The shadow policy is recorded per grill and retried at the next setup if Masterbuilt's policy API was down, so a grill paired later gets one too.
+- **Device caching**: the device list is cached for 24 h; while fresh, setup needs no Masterbuilt login at all. If Masterbuilt is unreachable, an older cache is used.
+- **Setup failures**: a rejected password starts Home Assistant's re-authentication prompt; an unreachable cloud is retried by Home Assistant with backoff instead of leaving the integration dead until a manual reload.
 - **Grill on/off**: entities are available only while the grill itself has reported in the last 2 min, judged from the shadow's `metadata.reported` timestamps. A shadow fetched while the grill is off returns its last state, so a response alone does not mean the grill is on.
 - **MQTT reconnection**: the connection is checked apart from the grill. With no shadow message for 60 s the heartbeat sends a `shadow/get`; an unanswered probe (45 s), a failed publish, or an interruption the SDK does not resume within 60 s rebuilds the connection with backoff. The logic and its tests are in `liveness.py` / `tests/test_liveness.py`; on 2026-12-04 a connection died silently and HA missed the grill for 55 h before this.
-- **Stale fallback**: If CAS authentication fails on restart but cached cert + device list exist, the integration starts normally.
 
 ### Security Notes
-- The integration uses the same shared service account credentials that are hardcoded in the Masterbuilt APK. This is by design — there is no per-user IoT credential, only the shared provisioning account.
-- MQTT connections are indistinguishable from the official app (same certificate type, same topics, same mTLS).
-- No data leaves your network except to AWS IoT Core and the Masterbuilt CAS API.
+- The integration uses the same shared provisioning account the Masterbuilt app ships with (see `const.py`); there is no per-user IoT credential. Those app-level values are stored wrapped, which keeps scanners quiet but is not protection: they are public in the app.
+- Your own Masterbuilt email and password stay in the config entry; your device certificate stays in `.storage/masterbuilt/`, which Home Assistant backups include.
+- Masterbuilt's policy API only answers on plain HTTP, so the request that binds a certificate to your grill's thing name crosses the network unencrypted. Anyone who learns a grill's thing name (or its MAC) could likely obtain control of it the same way, so do not post either publicly.
+- MQTT connections look like the official app's (same certificate type, topics and mTLS).
+- Nothing is sent anywhere but Masterbuilt's CAS and policy APIs and AWS (Cognito, IoT).
 
 ## Example Automations
 
@@ -253,19 +254,24 @@ action:
 ### Project Structure
 ```
 custom_components/masterbuilt/
-├── __init__.py          # Integration setup, auth flow, platform forwarding
-├── config_flow.py       # UI-based credential entry
-├── const.py             # AWS/Cognito/CAS constants (from APK reverse engineering)
+├── __init__.py          # Setup: per-entry storage, retry/reauth on failure, platforms
+├── config_flow.py       # Sign-in and re-authentication
+├── const.py             # App-level constants from the Masterbuilt APK (secrets wrapped)
 ├── cognito_srp.py       # Pure-Python AWS Cognito SRP auth (no native deps)
-├── masterbuilt_api.py   # CAS login, device discovery, IoT cert provisioning
+├── masterbuilt_api.py   # CAS login, device discovery, IoT certificate and policies
+├── storage.py           # Certificate and device-cache files (no HA imports, unit-tested)
 ├── coordinator.py       # MQTT connection, shadow state, reconnection
 ├── liveness.py          # Grill-online and connection-health decisions (no HA imports, unit-tested)
-├── sensor.py            # Temp sensors, fire health, cook session tracking
-├── binary_sensor.py     # Power, cooking, heating, door, lid
-├── number.py            # Target temperature controls
-├── switch.py            # Door/lid sensor override switches
+├── readings.py          # Values derived from the shadow: at-temperature, errors, units (unit-tested)
+├── entity.py            # Shared base entity: device info, signals, availability, writes
+├── sensor.py            # Temperatures, heat, errors, fire health, cook sessions
+├── binary_sensor.py     # Power, cooking, heating, door, lid, at-temperature, problem
+├── number.py            # Grill and probe target temperatures
+├── switch.py            # Power, and the door/lid sensor overrides
+├── AmazonRootCA1.pem    # AWS IoT's root CA, shipped instead of downloaded
 ├── manifest.json        # Integration metadata + pip requirements
-└── strings.json         # UI strings for config flow
+├── strings.json         # UI strings (translations/en.json is the runtime copy)
+└── translations/en.json
 ```
 
 ### Tests

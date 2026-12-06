@@ -4,10 +4,16 @@ on:
   pull_request:
 
 jobs:
-  python:
+  unit:
     # The default job image has the docker CLI; the test run is the image build.
     runs-on: docker
     steps:
       - uses: actions/checkout@v4
-      - name: py_compile + unit tests (fails the build on any red)
+      - name: py_compile + ruff + stdlib unit tests (fails the build on any red)
         run: docker build --progress=plain -f ci/test.Dockerfile .
+  home-assistant:
+    runs-on: docker
+    steps:
+      - uses: actions/checkout@v4
+      - name: config flow, setup and entity tests against Home Assistant
+        run: docker build --progress=plain -f ci/ha-tests.Dockerfile .

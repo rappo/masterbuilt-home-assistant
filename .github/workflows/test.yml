@@ -1,0 +1,25 @@
+name: test
+on:
+  push:
+  pull_request:
+
+jobs:
+  unit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: py_compile + ruff + stdlib unit tests
+        run: docker build --progress=plain -f ci/test.Dockerfile .
+  home-assistant:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: config flow, setup and entity tests against Home Assistant
+        run: docker build --progress=plain -f ci/ha-tests.Dockerfile .
+  hacs:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: hacs/action@main
+        with:
+          category: integration
+          ignore: brands
