@@ -1,0 +1,7 @@
+# Unit tests + byte-compile. The build fails on any red, which is what makes the workflow a gate.
+FROM python:3.13-alpine
+WORKDIR /w
+COPY custom_components custom_components
+COPY tests tests
+RUN python3 -m py_compile custom_components/masterbuilt/*.py
+RUN python3 -m unittest discover -s tests -v

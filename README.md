@@ -162,7 +162,8 @@ Known Gravity Series models:
 ### Resilience
 - **Certificate caching**: IoT certificate is provisioned once and cached permanently in `.storage/masterbuilt/certs/`. Survives HA restarts without needing Cognito re-auth.
 - **Device caching**: Device list is cached locally (24h TTL). If the CAS API is down on restart, falls back to stale cache.
-- **MQTT reconnection**: Automatic reconnection with re-subscription on connection loss (network blips, AWS maintenance).
+- **Grill on/off**: entities are available only while the grill itself has reported in the last 2 min, judged from the shadow's `metadata.reported` timestamps. A shadow fetched while the grill is off returns its last state, so a response alone does not mean the grill is on.
+- **MQTT reconnection**: the connection is checked apart from the grill. With no shadow message for 60 s the heartbeat sends a `shadow/get`; an unanswered probe (45 s), a failed publish, or an interruption the SDK does not resume within 60 s rebuilds the connection with backoff. The logic and its tests are in `liveness.py` / `tests/test_liveness.py`; on 2026-12-04 a connection died silently and HA missed the grill for 55 h before this.
 - **Stale fallback**: If CAS authentication fails on restart but cached cert + device list exist, the integration starts normally.
 
 ### Security Notes
@@ -241,6 +242,7 @@ custom_components/masterbuilt/
 ├── cognito_srp.py       # Pure-Python AWS Cognito SRP auth (no native deps)
 ├── masterbuilt_api.py   # CAS login, device discovery, IoT cert provisioning
 ├── coordinator.py       # MQTT connection, shadow state, reconnection
+├── liveness.py          # Grill-online and connection-health decisions (no HA imports, unit-tested)
 ├── sensor.py            # Temp sensors, fire health, cook session tracking
 ├── binary_sensor.py     # Power, cooking, heating, door, lid
 ├── number.py            # Target temperature controls
@@ -248,6 +250,12 @@ custom_components/masterbuilt/
 ├── manifest.json        # Integration metadata + pip requirements
 └── strings.json         # UI strings for config flow
 ```
+
+### Tests
+```
+python3 -m unittest discover -s tests -v
+```
+Stdlib only; `tests/` covers the pure logic (no Home Assistant install needed). CI runs them on every push (`.forgejo/workflows/test.yml`).
 
 ### Dependencies
 - `boto3` — AWS SDK for Cognito and IoT certificate management

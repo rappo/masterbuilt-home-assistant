@@ -7,7 +7,7 @@ import json
 import logging
 import time
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any
 
 import requests
 from awscrt import mqtt
@@ -16,6 +16,7 @@ from awsiot import mqtt_connection_builder
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers.dispatcher import async_dispatcher_send
 
+from . import liveness
 from .const import DOMAIN, IOT_ENDPOINT
 
 _LOGGER = logging.getLogger(__name__)
@@ -23,11 +24,10 @@ _LOGGER = logging.getLogger(__name__)
 SIGNAL_DEVICE_UPDATE = f"{DOMAIN}_device_update"
 SIGNAL_CONNECTION_STATE = f"{DOMAIN}_connection_state"
 
-# Reconnection settings
+# Reconnection settings; the liveness timeouts live in liveness.py
 _RECONNECT_BASE_DELAY = 5       # seconds
 _RECONNECT_MAX_DELAY = 300      # 5 minutes
-_STALENESS_TIMEOUT = 120        # 2 minutes without a message = stale
-_HEARTBEAT_INTERVAL = 30        # check every 30 seconds
+_HEARTBEAT_INTERVAL = 15        # seconds
 
 
 class MasterbuiltCoordinator:
@@ -44,11 +44,10 @@ class MasterbuiltCoordinator:
         self._cert_info = cert_info
         self._devices = {d["thing_name"]: d for d in devices}
         self._connection: mqtt.Connection | None = None
-        self._connected = False
+        self._health = liveness.Health()
         self._shutting_down = False
         self._reconnect_task: asyncio.Task | None = None
         self._heartbeat_task: asyncio.Task | None = None
-        self._last_message_time: float = 0.0
         self._entities_available = False
 
         # Shadow state per device: {thing_name: {reported state dict}}
@@ -59,13 +58,13 @@ class MasterbuiltCoordinator:
     @property
     def connected(self) -> bool:
         """Return whether MQTT is connected."""
-        return self._connected
+        return self._health.connected
 
     @property
     def entities_available(self) -> bool:
         """Return whether entities should report as available.
 
-        True only when connected AND we've received at least one message recently.
+        True while the grill itself has reported within liveness.STALENESS_TIMEOUT.
         """
         return self._entities_available
 
@@ -82,8 +81,6 @@ class MasterbuiltCoordinator:
         """
         try:
             result = await self.hass.async_add_executor_job(self._connect)
-            if result:
-                self._set_entities_available(True)
         except Exception as err:
             _LOGGER.error("MQTT connect failed: %s", err)
             result = False
@@ -92,6 +89,7 @@ class MasterbuiltCoordinator:
         self._start_heartbeat()
 
         if not result:
+            self._health.interrupted_at(time.monotonic())
             # Start reconnecting in the background
             _LOGGER.info("Will retry MQTT connection in background...")
             self._start_reconnect_loop()
@@ -123,15 +121,15 @@ class MasterbuiltCoordinator:
 
     def _connect(self) -> bool:
         """Connect to MQTT (runs in executor)."""
-        self._connection = self._build_connection()
+        connection = self._build_connection()
 
         # Set up lifecycle callbacks
-        self._connection.on_connection_interrupted = self._on_connection_interrupted
-        self._connection.on_connection_resumed = self._on_connection_resumed
+        connection.on_connection_interrupted = self._on_connection_interrupted
+        connection.on_connection_resumed = self._on_connection_resumed
 
-        self._connection.connect().result(timeout=15)
-        self._connected = True
-        self._last_message_time = time.monotonic()
+        connection.connect().result(timeout=15)
+        self._connection = connection
+        self._health.connected_at(time.monotonic())
         device_id = self._cert_info["device_id"]
         _LOGGER.info("MQTT connected as %s", device_id)
 
@@ -141,40 +139,33 @@ class MasterbuiltCoordinator:
         for thing_name in self._devices:
             self._subscribe_device(thing_name)
 
-        # Request initial shadow for each device
-        for thing_name in self._devices:
-            self._request_shadow(thing_name)
+        # Request initial shadow for each device; its answer is the first proof of life
+        self._probe()
 
         return True
 
     def _disconnect_existing(self) -> None:
         """Disconnect existing MQTT connection if any (runs in executor)."""
-        if self._connection:
+        connection, self._connection = self._connection, None
+        self._health.interrupted_at(time.monotonic())
+        if connection:
             try:
-                self._connection.disconnect().result(timeout=5)
-            except Exception:
-                pass
-            self._connection = None
-            self._connected = False
+                connection.disconnect().result(timeout=5)
+            except Exception as err:
+                _LOGGER.debug("Disconnecting the old connection failed: %s", err)
 
     def _on_connection_interrupted(self, connection, error, **kwargs) -> None:
-        """Handle MQTT connection loss."""
-        was_connected = self._connected
-        self._connected = False
-        if self._shutting_down:
-            return
+        """Handle MQTT connection loss (the SDK then tries to resume it)."""
+        if connection is not self._connection or self._shutting_down:
+            return  # a connection the reconnect loop already replaced
+        self._health.interrupted_at(time.monotonic())
         _LOGGER.warning("MQTT connection interrupted: %s", error)
-
-        if was_connected:
-            # Mark entities unavailable immediately
-            self.hass.loop.call_soon_threadsafe(
-                self._set_entities_available, False
-            )
 
     def _on_connection_resumed(self, connection, return_code, session_present, **kwargs) -> None:
         """Handle MQTT connection restored."""
-        self._connected = True
-        self._last_message_time = time.monotonic()
+        if connection is not self._connection or self._shutting_down:
+            return
+        self._health.connected_at(time.monotonic())
         _LOGGER.info("MQTT connection resumed (session_present=%s)", session_present)
 
         if not session_present:
@@ -183,14 +174,15 @@ class MasterbuiltCoordinator:
             for thing_name in self._devices:
                 try:
                     self._subscribe_device(thing_name)
-                    self._request_shadow(thing_name)
                 except Exception as err:
                     _LOGGER.error("Re-subscribe failed for %s: %s", thing_name[:16], err)
+        self._probe()
 
     def _subscribe_device(self, thing_name: str) -> None:
         """Subscribe to shadow topics for a device."""
         topics = [
             f"$aws/things/{thing_name}/shadow/get/accepted",
+            f"$aws/things/{thing_name}/shadow/get/rejected",
             f"$aws/things/{thing_name}/shadow/update/documents",
         ]
 
@@ -203,61 +195,55 @@ class MasterbuiltCoordinator:
             f.result(timeout=10)
             _LOGGER.debug("Subscribed: %s", topic)
 
-    def _request_shadow(self, thing_name: str) -> None:
-        """Request current shadow state for a device."""
-        f, _ = self._connection.publish(
-            topic=f"$aws/things/{thing_name}/shadow/get",
-            payload="{}",
-            qos=mqtt.QoS.AT_LEAST_ONCE,
-        )
-        f.result(timeout=10)
+    def _probe(self) -> None:
+        """Request every device's shadow (runs in executor).
+
+        The answer is how the heartbeat knows the broker connection is alive;
+        a publish that fails or goes unanswered leads to a reconnect.
+        """
+        self._health.probe_sent = time.monotonic()
+        for thing_name in self._devices:
+            f, _ = self._connection.publish(
+                topic=f"$aws/things/{thing_name}/shadow/get",
+                payload="{}",
+                qos=mqtt.QoS.AT_LEAST_ONCE,
+            )
+            f.result(timeout=10)
 
     def _on_shadow_message(self, topic: str, payload: bytes, **kwargs) -> None:
-        """Handle incoming shadow messages."""
+        """Handle incoming shadow messages (runs on an SDK thread)."""
         try:
-            data = json.loads(payload)
-
-            # Extract thing_name from topic
-            # Format: $aws/things/{thingName}/shadow/...
-            parts = topic.split("/")
-            thing_name = parts[2]
-
-            # Handle different topic payload formats:
-            # get/accepted: {"state": {"reported": {...}}}
-            # update/documents: {"current": {"state": {"reported": {...}}}}
-            if "current" in data:
-                # update/documents format
-                reported = data["current"].get("state", {}).get("reported", {})
-            else:
-                # get/accepted format
-                state = data.get("state", data)
-                reported = state.get("reported", state)
-
-            if not isinstance(reported, dict) or "code" in reported:
-                return
-
-            # Update timestamps
-            self._last_message_time = time.monotonic()
-
-            # Update stored state
-            self.device_state[thing_name] = reported
-
-            # Mark entities available now that we have fresh data
-            if not self._entities_available:
-                self.hass.loop.call_soon_threadsafe(
-                    self._set_entities_available, True
-                )
-
-            # Dispatch update to HA (thread-safe)
-            self.hass.loop.call_soon_threadsafe(
-                async_dispatcher_send,
-                self.hass,
-                f"{SIGNAL_DEVICE_UPDATE}_{thing_name}",
-                reported,
-            )
-
+            shadow = liveness.parse_shadow(topic, json.loads(payload))
         except Exception as err:
-            _LOGGER.error("Shadow message error: %s", err)
+            _LOGGER.error("Shadow message error on %s: %s", topic, err)
+            return
+        self.hass.loop.call_soon_threadsafe(self._handle_shadow, topic, shadow)
+
+    @callback
+    def _handle_shadow(self, topic: str, shadow: liveness.Shadow) -> None:
+        """Record the message, then publish the state only if the grill reported it recently."""
+        now = time.monotonic()
+        fresh = liveness.grill_is_fresh(shadow, topic)
+        # A fresh push without metadata is the grill reporting right now
+        age = (shadow.report_age or 0.0) if fresh else None
+        self._health.message(now, shadow.thing_name, age)
+        if shadow.reported is None:
+            _LOGGER.debug("Shadow response without state on %s", topic)
+            return
+        self.device_state[shadow.thing_name] = shadow.reported
+        if not fresh:
+            _LOGGER.debug(
+                "Shadow for %s is %ss old; grill is off",
+                shadow.thing_name[:16],
+                "?" if shadow.report_age is None else f"{shadow.report_age:.0f}",
+            )
+            return
+        self._set_entities_available(True)
+        async_dispatcher_send(
+            self.hass,
+            f"{SIGNAL_DEVICE_UPDATE}_{shadow.thing_name}",
+            shadow.reported,
+        )
 
     def _set_entities_available(self, available: bool) -> None:
         """Update entity availability and dispatch signal."""
@@ -276,7 +262,7 @@ class MasterbuiltCoordinator:
 
     def set_desired_state(self, thing_name: str, desired: dict[str, Any]) -> bool:
         """Publish desired state to control the grill."""
-        if not self._connected or not self._connection:
+        if not self._health.connected or not self._connection:
             _LOGGER.error("Cannot set state: not connected")
             return False
 
@@ -307,59 +293,40 @@ class MasterbuiltCoordinator:
         )
 
     async def _heartbeat_loop(self) -> None:
-        """Periodically check if we're still receiving MQTT messages.
+        """Keep entity availability and the broker connection honest.
 
-        Two distinct cases:
-        1. Connected to broker but grill is off (no shadow updates) — just mark
-           entities unavailable. The subscription is still active, so when the
-           grill comes back, we'll get the update instantly. No reconnect needed.
-        2. Broker connection is dead — mark unavailable AND trigger reconnect.
+        Availability follows the grill's own reports (liveness.grill_online).
+        The connection is checked separately: a shadow/get probe whenever no
+        message has arrived for a while, and a reconnect when a probe goes
+        unanswered, a publish fails, or an interrupted connection never resumes.
+        One failed iteration is logged and the loop carries on: a heartbeat that
+        died quietly is how this went 55 h without noticing (2026-12-04).
         """
         while not self._shutting_down:
             await asyncio.sleep(_HEARTBEAT_INTERVAL)
-
             if self._shutting_down:
                 break
+            try:
+                await self._heartbeat_once()
+            except Exception:
+                _LOGGER.exception("Heartbeat check failed")
 
-            if not self._entities_available and self._connected:
-                # Already marked unavailable but broker is connected —
-                # periodically re-request shadows in case we missed an update
-                try:
-                    for thing_name in self._devices:
-                        await self.hass.async_add_executor_job(
-                            self._request_shadow, thing_name
-                        )
-                except Exception:
-                    pass
-                continue
-
-            if not self._entities_available:
-                # Already unavailable and disconnected — reconnect loop handles it
-                continue
-
-            # Check if data is stale
-            if self._last_message_time > 0:
-                age = time.monotonic() - self._last_message_time
-                if age > _STALENESS_TIMEOUT:
-                    if self._connected:
-                        # Broker connection alive, grill just isn't sending data
-                        _LOGGER.info(
-                            "No shadow updates for %.0fs — grill appears offline. "
-                            "Marking entities unavailable (broker connection OK).",
-                            age,
-                        )
-                        self._set_entities_available(False)
-                        # No reconnect — subscription is active, we'll get
-                        # updates as soon as the grill powers back on
-                    else:
-                        # Broker connection itself is dead
-                        _LOGGER.warning(
-                            "No MQTT messages for %.0fs and connection is down — "
-                            "triggering reconnect.",
-                            age,
-                        )
-                        self._set_entities_available(False)
-                        self._start_reconnect_loop()
+    async def _heartbeat_once(self) -> None:
+        now = time.monotonic()
+        self._set_entities_available(liveness.grill_online(self._health, now))
+        if self._reconnect_task and not self._reconnect_task.done():
+            return
+        action, reason = liveness.heartbeat(self._health, now)
+        if action == "probe":
+            _LOGGER.debug("Probing the broker: %s", reason)
+            try:
+                await self.hass.async_add_executor_job(self._probe)
+            except Exception as err:
+                _LOGGER.warning("Shadow probe failed (%s); reconnecting", err)
+                self._start_reconnect_loop()
+        elif action == "reconnect":
+            _LOGGER.warning("MQTT connection looks dead (%s); reconnecting", reason)
+            self._start_reconnect_loop()
 
     def _start_reconnect_loop(self) -> None:
         """Start the reconnection background task if not already running."""
@@ -390,11 +357,11 @@ class MasterbuiltCoordinator:
                 await self.hass.async_add_executor_job(self._disconnect_existing)
                 success = await self.hass.async_add_executor_job(self._connect)
                 if success:
+                    # Availability follows once the grill's own reports arrive
                     _LOGGER.info("MQTT reconnected on attempt %d", attempt)
-                    self._set_entities_available(True)
                     return  # Success — exit the loop
             except Exception as err:
-                _LOGGER.debug("Reconnect attempt %d failed: %s", attempt, err)
+                _LOGGER.warning("Reconnect attempt %d failed: %s", attempt, err)
 
             # Exponential backoff with cap
             delay = min(delay * 2, _RECONNECT_MAX_DELAY)
@@ -412,12 +379,6 @@ class MasterbuiltCoordinator:
                 except asyncio.CancelledError:
                     pass
 
-        if self._connection and self._connected:
-            try:
-                await self.hass.async_add_executor_job(
-                    lambda: self._connection.disconnect().result(timeout=5)
-                )
-            except Exception:
-                pass
-            self._connected = False
+        if self._connection:
+            await self.hass.async_add_executor_job(self._disconnect_existing)
             _LOGGER.info("MQTT disconnected")

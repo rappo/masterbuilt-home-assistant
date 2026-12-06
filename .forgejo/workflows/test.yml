@@ -1,0 +1,13 @@
+name: test
+on:
+  push:
+  pull_request:
+
+jobs:
+  python:
+    # The default job image has the docker CLI; the test run is the image build.
+    runs-on: docker
+    steps:
+      - uses: actions/checkout@v4
+      - name: py_compile + unit tests (fails the build on any red)
+        run: docker build --progress=plain -f ci/test.Dockerfile .
