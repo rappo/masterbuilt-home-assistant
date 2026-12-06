@@ -1,4 +1,4 @@
-"""Masterbuilt Gravity Series integration for Home Assistant."""
+"""Masterbuilt (Gravity Series and other Wi-Fi grills) integration for Home Assistant."""
 
 from __future__ import annotations
 

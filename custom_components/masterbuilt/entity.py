@@ -12,7 +12,7 @@ from homeassistant.helpers.dispatcher import async_dispatcher_connect
 from homeassistant.helpers.entity import Entity
 
 from . import readings
-from .const import DOMAIN
+from .const import DOMAIN, model_info
 from .coordinator import MasterbuiltCoordinator
 
 
@@ -33,11 +33,13 @@ class MasterbuiltEntity(Entity):
         self._attr_name = name
         # unique_key keeps the IDs earlier versions created, so entity IDs and history survive upgrades
         self._attr_unique_id = f"{device['macAddress']}_{unique_key}"
+        manufacturer, model = model_info(device.get("model"))
         self._attr_device_info = DeviceInfo(
             identifiers={(DOMAIN, device["macAddress"])},
             name=device.get("givenName") or "Masterbuilt grill",
-            manufacturer="Masterbuilt",
-            model="Gravity Series",
+            manufacturer=manufacturer,
+            model=model,
+            model_id=device.get("model"),
         )
 
     async def async_added_to_hass(self) -> None:

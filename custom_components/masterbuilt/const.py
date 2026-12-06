@@ -48,3 +48,20 @@ THING_NAME_SUFFIX = '.Kavry9-vaqsar-wirtok'
 # Config entry keys
 CONF_EMAIL = "email"
 CONF_PASSWORD = "password"
+
+
+# Model codes the CAS device record carries, from the app's LegacyDeviceModel table.
+# Electric smokers (E:S:...) are Bluetooth only and never appear in the cloud.
+MODELS: dict[str, tuple[str, str]] = {
+    "C:G:P24:1:D": ("Masterbuilt", "Gravity Series 560"),
+    "C:G:P26:1:D": ("Masterbuilt", "Gravity Series 800"),
+    "C:G:P30:1:D": ("Masterbuilt", "Gravity Series 1050"),
+    "C:S:P40:1:D": ("Masterbuilt", "Digital Charcoal Smoker"),
+    "C:G:018:1:D": ("Kamado Joe", "Konnected Joe"),
+    "P:G:018:1:D": ("Kamado Joe", "Pellet Joe"),
+}
+
+
+def model_info(code: str | None) -> tuple[str, str]:
+    """(manufacturer, model name) for a model code; an unknown code shows as itself."""
+    return MODELS.get(code or "", ("Masterbuilt", code or "Unknown model"))

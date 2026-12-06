@@ -33,6 +33,16 @@ class ConstTest(unittest.TestCase):
         self.assertEqual(const._unwrap("abc".encode()[::-1].hex()), "abc")
 
 
+class ModelInfoTest(unittest.TestCase):
+    def test_known_codes_name_the_grill(self):
+        self.assertEqual(const.model_info("C:G:P26:1:D"), ("Masterbuilt", "Gravity Series 800"))
+        self.assertEqual(const.model_info("C:G:018:1:D"), ("Kamado Joe", "Konnected Joe"))
+
+    def test_unknown_or_missing_code_still_gives_a_name(self):
+        self.assertEqual(const.model_info("X:Y:1:1:D"), ("Masterbuilt", "X:Y:1:1:D"))
+        self.assertEqual(const.model_info(None), ("Masterbuilt", "Unknown model"))
+
+
 class CognitoTimestampTest(unittest.TestCase):
     def test_format_cognito_expects(self):
         when = datetime(2026, 12, 6, 19, 3, 17, tzinfo=timezone.utc)

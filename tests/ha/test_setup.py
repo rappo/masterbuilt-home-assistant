@@ -5,6 +5,7 @@ from unittest.mock import AsyncMock, patch
 import pytest
 from homeassistant.config_entries import ConfigEntryState
 from homeassistant.exceptions import HomeAssistantError
+from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.dispatcher import async_dispatcher_send
 from pytest_homeassistant_custom_component.common import MockConfigEntry
@@ -14,7 +15,7 @@ from custom_components.masterbuilt.masterbuilt_api import MasterbuiltAuthError, 
 
 API = "custom_components.masterbuilt.MasterbuiltAPI"
 COORD = "custom_components.masterbuilt.MasterbuiltCoordinator"
-DEVICE = {"macAddress": "4248a1b2c3d4e5f6", "thing_name": "t1", "givenName": "Smokey"}
+DEVICE = {"macAddress": "4248a1b2c3d4e5f6", "thing_name": "t1", "givenName": "Smokey", "model": "C:G:P26:1:D"}
 CERT = {"key_path": "k", "cert_path": "c", "ca_path": "ca", "device_id": "d"}
 REPORTED = {
     "pwrOn": True, "engaged": True, "fah": True, "mainTemp": 221, "doorOpn": False,
@@ -59,6 +60,12 @@ async def test_rejected_password_starts_reauth(hass, entry):
     await setup(hass, entry, get_devices_error=MasterbuiltAuthError("no"))
     assert entry.state is ConfigEntryState.SETUP_ERROR
     assert any(f["context"]["source"] == "reauth" for f in hass.config_entries.flow.async_progress())
+
+
+async def test_device_names_its_model(hass, entry):
+    await setup(hass, entry)
+    [device] = dr.async_entries_for_config_entry(dr.async_get(hass), entry.entry_id)
+    assert (device.manufacturer, device.model, device.model_id) == ("Masterbuilt", "Gravity Series 800", "C:G:P26:1:D")
 
 
 async def test_entities_follow_the_report(hass, entry):
