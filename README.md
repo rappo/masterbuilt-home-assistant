@@ -16,6 +16,7 @@ Custom Home Assistant integration for the **Masterbuilt Gravity Series** smokers
 | **Probe 1–4 Target** | Target temperatures per probe |
 | **Fire Health** | Inferred fire/combustion status: Healthy, Check Fire, Struggling, Failing, Idle |
 | **Probe 1–4 Session** | Cook session tracker: Idle, Cooking, Stalling, Approaching, Done, Concern |
+| **Error** | Active controller codes decoded: `OK`, or e.g. `Err 4: Charcoal failed to ignite` (attributes: `codes`, `raw`) |
 | **WiFi Signal** | RSSI signal strength (diagnostic, disabled by default) |
 | **Firmware** | Current firmware version (diagnostic) |
 
@@ -33,6 +34,9 @@ Custom Home Assistant integration for the **Masterbuilt Gravity Series** smokers
 | **Heating** | Fire actively heating |
 | **Door** | Door open/closed |
 | **Lid** | Lid open/closed (model-dependent — not all models report this) |
+| **At Temperature** | Chamber within 5°F (3°C) of its setpoint while powered — the margin the app notifies at |
+| **Probe 1–4 At Temperature** | Probe within the same margin of its target (unavailable when unplugged, off without a target) |
+| **Problem** | On while any controller error is active (see **Error**) |
 
 ### Switches
 | Entity | Description |
@@ -40,6 +44,19 @@ Custom Home Assistant integration for the **Masterbuilt Gravity Series** smokers
 | **Power** | Turn the smoker on or off — matches Android app power control |
 | **Door Sensor Override** | Force door sensor to "closed" — bypasses faulty hardware |
 | **Lid Sensor Override** | Force lid sensor to "closed" — bypasses faulty hardware |
+
+### Error codes
+The shadow's `errors` field has five slots; slot N holds N while the panel shows **Err N**:
+
+| Code | Meaning |
+|------|---------|
+| Err 1 | Grill temperature probe not connected |
+| Err 2 | Meat probe malfunction |
+| Err 3 | Grill overheated |
+| Err 4 | Charcoal failed to ignite (still under 150°F 10 min after power-on) |
+| Err 5 | Meat probe above 300°F |
+
+Meanings from Masterbuilt's Gravity troubleshooting table; Err 4 and Err 2 have both been seen on a Gravity 800. Any other code shows as `Err N: unknown code`.
 
 ### Smart Sensors
 

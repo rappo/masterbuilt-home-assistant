@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import logging
-from typing import Any
+from typing import Any, Callable
 
 from homeassistant.components.binary_sensor import (
     BinarySensorDeviceClass,
@@ -15,6 +15,7 @@ from homeassistant.helpers.dispatcher import async_dispatcher_connect
 from homeassistant.helpers.entity import DeviceInfo
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
+from . import readings
 from .const import DOMAIN
 from .coordinator import SIGNAL_CONNECTION_STATE, SIGNAL_DEVICE_UPDATE, MasterbuiltCoordinator
 
@@ -54,6 +55,31 @@ async def async_setup_entry(
                     icon=sensor_def.get("icon"),
                 )
             )
+
+        entities.append(
+            MasterbuiltDerivedBinarySensor(
+                coordinator, thing_name, mac, name,
+                key="at_temperature", label="At Temperature",
+                value_fn=readings.grill_at_temperature, icon="mdi:thermometer-check",
+            )
+        )
+        for n in range(1, 5):
+            entities.append(
+                MasterbuiltDerivedBinarySensor(
+                    coordinator, thing_name, mac, name,
+                    key=f"probe_{n}_at_temperature", label=f"Probe {n} At Temperature",
+                    value_fn=lambda state, n=n: readings.probe_at_temperature(state, n),
+                    icon="mdi:thermometer-check",
+                )
+            )
+        entities.append(
+            MasterbuiltDerivedBinarySensor(
+                coordinator, thing_name, mac, name,
+                key="problem", label="Problem",
+                value_fn=lambda state: bool(readings.active_errors(state)),
+                device_class=BinarySensorDeviceClass.PROBLEM,
+            )
+        )
 
     async_add_entities(entities)
 
@@ -145,3 +171,30 @@ class MasterbuiltBinarySensor(BinarySensorEntity):
             # Field not reported by this grill model
             self._attr_is_on = None
             self._attr_available = False
+
+
+class MasterbuiltDerivedBinarySensor(MasterbuiltBinarySensor):
+    """A binary sensor computed from the shadow by a readings.py function.
+
+    value_fn returning None marks the entity unavailable (e.g. an unplugged probe).
+    """
+
+    def __init__(
+        self,
+        coordinator: MasterbuiltCoordinator,
+        thing_name: str,
+        mac: str,
+        device_name: str,
+        key: str,
+        label: str,
+        value_fn: Callable[[dict[str, Any]], bool | None],
+        device_class: BinarySensorDeviceClass | None = None,
+        icon: str | None = None,
+    ) -> None:
+        super().__init__(coordinator, thing_name, mac, device_name, key, label, device_class, icon)
+        self._value_fn = value_fn
+
+    def _update_from_state(self, state: dict[str, Any]) -> None:
+        value = self._value_fn(state)
+        self._attr_is_on = value
+        self._attr_available = value is not None

@@ -19,6 +19,7 @@ from homeassistant.helpers.dispatcher import async_dispatcher_connect
 from homeassistant.helpers.entity import DeviceInfo, EntityCategory
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
+from . import readings
 from .const import DOMAIN
 from .coordinator import SIGNAL_CONNECTION_STATE, SIGNAL_DEVICE_UPDATE, MasterbuiltCoordinator
 
@@ -96,6 +97,9 @@ async def async_setup_entry(
                 icon="mdi:chip",
             )
         )
+
+        # Controller error codes, decoded
+        entities.append(MasterbuiltErrorSensor(coordinator, thing_name, mac, name))
 
         # Fuel status (inferred from intensity + temp patterns)
         entities.append(
@@ -288,6 +292,22 @@ class MasterbuiltDiagnosticSensor(MasterbuiltSensorBase):
         """Extract diagnostic value from state."""
         if self._key == "firmware":
             self._attr_native_value = state.get("vers")
+
+
+class MasterbuiltErrorSensor(MasterbuiltSensorBase):
+    """The controller's active error codes as text ("OK" or "Err 4: Charcoal failed to ignite")."""
+
+    _attr_icon = "mdi:alert-circle-outline"
+
+    def __init__(self, coordinator, thing_name, mac, device_name):
+        """Initialize."""
+        super().__init__(coordinator, thing_name, mac, device_name, "errors", "Error")
+
+    def _update_from_state(self, state: dict[str, Any]) -> None:
+        """Decode the errors slots."""
+        codes = readings.active_errors(state)
+        self._attr_native_value = readings.describe_errors(codes)
+        self._attr_extra_state_attributes = {"codes": codes, "raw": state.get("errors")}
 
 
 class MasterbuiltFireHealthSensor(MasterbuiltSensorBase):
