@@ -1,5 +1,7 @@
 # Masterbuilt for Home Assistant
 
+<img width="1214" height="240" alt="image" src="https://github.com/user-attachments/assets/208daa0b-6e3e-4818-bc38-e815e6da0777" />
+
 Monitor and control Masterbuilt Wi-Fi grills (Gravity Series 560, 800, 1050) from Home Assistant: live temperatures, setpoints, power, error codes, fire health and cook progress. It connects to the same cloud as the Masterbuilt app (AWS IoT, push updates about every 5 s), so the grill needs Wi-Fi, not Bluetooth.
 
 > Unofficial and reverse-engineered from the Masterbuilt Android app. Not affiliated with or endorsed by Masterbuilt.
